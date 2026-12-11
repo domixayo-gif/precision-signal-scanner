@@ -3,8 +3,8 @@ name: IQ Option Scanner Watchdog
 on:
   workflow_dispatch:
   schedule:
-    # Check every 10 minutes and restart the scanner if no scanner run is active.
-    - cron: "*/10 * * * *"
+    # GitHub Actions does not support schedules more frequent than every 5 minutes.
+    - cron: "*/5 * * * *"
 
 permissions:
   actions: write
