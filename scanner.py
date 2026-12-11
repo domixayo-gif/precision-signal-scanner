@@ -1545,7 +1545,7 @@ def main():
         try:
             if IQ is None and not ensure_connection():
                 if AUTO_MODE:
-                    set_auto(False, "Connection lost")
+                    set_auto(False, "Connection lost", persist=False)
                     telegram_send("⚠️ AUTO MODE OFF: connection lost; reconnecting.")
                 heartbeat()
                 time.sleep(RECONNECT_SECONDS)
