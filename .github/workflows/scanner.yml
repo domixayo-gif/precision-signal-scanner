@@ -73,8 +73,9 @@ permissions:
 concurrency:
   # Stable name: a workflow rename must not create a second live Telegram poller.
   group: iq-option-practice-scanner-${{ github.ref }}
-  # Never terminate the active Telegram scanner just because another run is queued.
-  cancel-in-progress: false
+  # A new scheduled/pushed scanner run replaces the previous runner so the bot
+  # resumes with the latest code and persisted AUTO preference without waiting 350 minutes.
+  cancel-in-progress: true
 
 jobs:
   scan:
