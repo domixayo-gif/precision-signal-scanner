@@ -92,6 +92,8 @@ IN_FLIGHT_ORDER_REQUESTS = 0
 AUTO_SESSION_ACCEPTED = 0
 AUTO_SESSION_GENERATION = 0
 AUTO_STOP_REASON = "Not stopped in this run"
+AUTO_START_REQUESTED = False
+AUTO_STATE_PERSIST_ERROR = ""
 SESSION_LEDGER = SessionLedger()
 EMA_TRADE_HISTORY = EmaTradeHistory()
 SESSION_REPORT_LOCK = threading.Lock()
@@ -1184,8 +1186,8 @@ def execute_signal(signal):
     return True
 
 
-def set_auto(enabled, reason=""):
-    global AUTO_MODE, AUTO_SESSION_GENERATION, AUTO_STOP_REASON, EMA_SEQUENCE_LOSSES, EMA_LAST_PAYOUT
+def set_auto(enabled, reason="", persist=True):
+    global AUTO_MODE, AUTO_SESSION_GENERATION, AUTO_STOP_REASON, EMA_SEQUENCE_LOSSES, EMA_LAST_PAYOUT, AUTO_START_REQUESTED
     enabled = bool(enabled)
     transitioned_off = False
     with STATE_LOCK:
@@ -1206,6 +1208,16 @@ def set_auto(enabled, reason=""):
         AUTO_MODE = enabled
         if transitioned_off:
             SESSION_LEDGER.end(AUTO_STOP_REASON)
+    if persist:
+        saved = persist_auto_mode(enabled)
+        if saved:
+            AUTO_START_REQUESTED = enabled
+        elif enabled:
+            with STATE_LOCK:
+                AUTO_MODE = False
+                AUTO_STOP_REASON = "AUTO start refused because persistent state could not be saved"
+            logging.error("AUTO start refused: could not persist enabled state.")
+            return False
     logging.info("AUTO mode %s: %s (session generation=%d)",
                  "ON" if enabled else "OFF", reason or "manual",
                  AUTO_SESSION_GENERATION)
@@ -1250,6 +1262,72 @@ def persist_active_strategy(strategy):
     except Exception as exc:
         logging.warning("Could not persist active strategy selection: %s", exc)
         return False
+
+
+def persist_auto_mode(enabled):
+    """Persist the operator's AUTO preference across GitHub Actions restarts."""
+    global AUTO_STATE_PERSIST_ERROR
+    if not (GITHUB_TOKEN and GITHUB_REPOSITORY):
+        AUTO_STATE_PERSIST_ERROR = "GitHub token/repository unavailable; AUTO preference was not saved."
+        logging.error(AUTO_STATE_PERSIST_ERROR)
+        return False
+    url = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/contents/auto_mode.json"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    content = json.dumps({"auto_enabled": bool(enabled)}, separators=(",", ":")) + "\n"
+    for attempt in range(2):
+        try:
+            current = requests.get(url, headers=headers, params={"ref": GITHUB_REF_NAME}, timeout=8)
+            payload = {
+                "message": "Enable persistent AUTO mode" if enabled else "Stop persistent AUTO mode",
+                "content": base64.b64encode(content.encode()).decode(),
+                "branch": GITHUB_REF_NAME,
+            }
+            if current.status_code == 200:
+                payload["sha"] = current.json().get("sha")
+            elif current.status_code != 404:
+                current.raise_for_status()
+            response = requests.put(url, headers=headers, json=payload, timeout=8)
+            if response.status_code == 409 and attempt == 0:
+                continue
+            response.raise_for_status()
+            AUTO_STATE_PERSIST_ERROR = ""
+            return True
+        except Exception as exc:
+            if attempt == 1:
+                AUTO_STATE_PERSIST_ERROR = f"Could not persist AUTO state: {exc}"
+                logging.error(AUTO_STATE_PERSIST_ERROR)
+                return False
+    return False
+
+
+def load_auto_mode():
+    """Load the last explicit Telegram START/STOP preference."""
+    global AUTO_START_REQUESTED, AUTO_STATE_PERSIST_ERROR
+    if not (GITHUB_TOKEN and GITHUB_REPOSITORY):
+        AUTO_START_REQUESTED = False
+        AUTO_STATE_PERSIST_ERROR = "GitHub token/repository unavailable; AUTO will remain OFF."
+        logging.error(AUTO_STATE_PERSIST_ERROR)
+        return
+    url = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/contents/auto_mode.json"
+    headers = {"Authorization": f"Bearer {GITHUB_TOKEN}", "Accept": "application/vnd.github+json"}
+    try:
+        response = requests.get(url, headers=headers, params={"ref": GITHUB_REF_NAME}, timeout=8)
+        if response.status_code == 404:
+            AUTO_START_REQUESTED = False
+            logging.warning("No saved AUTO preference; AUTO remains OFF until START AUTO is sent.")
+            return
+        response.raise_for_status()
+        raw = base64.b64decode(response.json().get("content", "")).decode()
+        AUTO_START_REQUESTED = bool(json.loads(raw).get("auto_enabled", False))
+        logging.info("Loaded persistent AUTO preference: %s", "ON" if AUTO_START_REQUESTED else "OFF")
+    except Exception as exc:
+        AUTO_START_REQUESTED = False
+        AUTO_STATE_PERSIST_ERROR = f"Could not load AUTO preference; AUTO safely remains OFF: {exc}"
+        logging.error(AUTO_STATE_PERSIST_ERROR)
 
 
 def load_active_strategy():
@@ -1377,8 +1455,8 @@ def process_telegram_update(update):
                 AUTO_SESSION_ACCEPTED = 0
             telegram_send(f"🟢 AUTO MODE ON\nSelected strategy: {strategy_label()}\nPRACTICE verified. EMA uses fixed $1 → $2 → $4 martingale stakes and a +$10 confirmed net target per run.\nSession limit: {MAX_TRADES_PER_AUTO_SESSION} accepted trades. Max concurrent open trades: {MAX_CONCURRENT_TRADES}; one open trade per asset.\nEach START AUTO begins a fresh independent run; a confirmed P/L report is sent when AUTO ends.")
     elif command in ("/STOP", "STOP AUTO"):
-        set_auto(False, "Stopped manually")
-        telegram_send("🔴 AUTO MODE OFF. Pending signals were cleared; no queued setup will replay after a restart.")
+        set_auto(False, "Stopped manually", persist=True)
+        telegram_send("🔴 AUTO MODE OFF. Stop preference saved for future restarts. Pending signals were cleared." if not AUTO_STATE_PERSIST_ERROR else "🔴 AUTO MODE OFF for this run, but saving the stop preference failed: " + AUTO_STATE_PERSIST_ERROR)
     elif command in ("SCAN MARKET", "/SCAN"):
         if not MANUAL_SCAN_REQUESTED and not SCAN_IN_PROGRESS:
             MANUAL_SCAN_REQUESTED = True
@@ -1457,9 +1535,11 @@ def heartbeat():
 
 
 def main():
-    global RUNNING, MANUAL_SCAN_REQUESTED
+    global RUNNING, MANUAL_SCAN_REQUESTED, AUTO_SESSION_ACCEPTED
     load_active_strategy()
-    telegram_send(f"🚀 IQ OPTION SCANNER STARTING\nSelected strategy: {strategy_label()}\nPRACTICE-only scanner is connecting. AUTO MODE starts OFF after every GitHub Actions restart; send START AUTO to enable PRACTICE execution.\nChoose B, M, E, or F at any time; switching turns AUTO OFF.\nManual SCAN MARKET sends signals only and never places trades.\nMax open exposure: 3 trades total, 1 per pair. A broker-confirmed session P/L report is sent when AUTO ends.")
+    load_auto_mode()
+    startup_auto_note = "AUTO will resume automatically after PRACTICE verification." if AUTO_START_REQUESTED else "AUTO is OFF; send START AUTO to enable PRACTICE execution."
+    telegram_send(f"🚀 IQ OPTION SCANNER STARTING\nSelected strategy: {strategy_label()}\nPRACTICE-only scanner is connecting. {startup_auto_note}\nSend STOP AUTO at any time to stop trading persistently.\nChoose B, M, E, or F at any time; switching turns AUTO OFF.\nManual SCAN MARKET sends signals only and never places trades.\nMax open exposure: 3 trades total, 1 per pair. A broker-confirmed session P/L report is sent when AUTO ends.")
     threading.Thread(target=telegram_listener, daemon=True, name="telegram-listener").start()
     while RUNNING:
         try:
@@ -1470,6 +1550,13 @@ def main():
                 heartbeat()
                 time.sleep(RECONNECT_SECONDS)
                 continue
+            if AUTO_START_REQUESTED and not AUTO_MODE:
+                if practice_mode_verified():
+                    if set_auto(True, "Restored saved AUTO preference after scanner restart", persist=False):
+                        AUTO_SESSION_ACCEPTED = 0
+                        telegram_send(f"🟢 AUTO MODE RESUMED\nSelected strategy: {strategy_label()}\nPRACTICE account verified. Your saved START AUTO setting was restored after restart.")
+                else:
+                    logging.warning("Saved AUTO preference is ON, but PRACTICE mode is not verified; no orders will be placed.")
             while True:
                 try:
                     fresh_signal = EXECUTION_QUEUE.get_nowait()
@@ -1510,7 +1597,7 @@ def main():
         except Exception as exc:
             logging.exception("Main loop error: %s", exc)
             time.sleep(2)
-    set_auto(False, "Scanner stopped")
+    set_auto(False, "Scanner stopped", persist=False)
     telegram_send("Scanner stopped. AUTO MODE OFF.")
 
 
