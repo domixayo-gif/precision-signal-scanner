@@ -1,0 +1,41 @@
+name: Pocket Option Demo Connection Check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pocket-option-demo-connection-check
+  cancel-in-progress: true
+
+jobs:
+  demo-connection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PO_SSID: ${{ secrets.PO_SSID }}
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install isolated Pocket Option dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-pocketoption.txt
+
+      - name: Validate code without connecting
+        run: |
+          python -m py_compile pocketoption_demo_check.py test_pocketoption_demo_check.py
+          python -m unittest test_pocketoption_demo_check -v
+
+      - name: Connect to Pocket Option Demo (read-only)
+        run: python pocketoption_demo_check.py
