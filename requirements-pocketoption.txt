@@ -1,0 +1,3 @@
+# Isolated dependency set for the Pocket Option demo-only connector.
+# This unofficial third-party client is not part of the IQ Option scanner.
+git+https://github.com/chema-creator/PocketOptionApi.git@main
