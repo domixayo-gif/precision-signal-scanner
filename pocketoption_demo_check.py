@@ -1,66 +1,80 @@
 """Read-only Pocket Option demo connection check.
 
 This module is intentionally separate from scanner.py and never places trades.
-It requires a complete Socket.IO auth frame in PO_SSID and rejects real-account
-sessions before importing or connecting the unofficial client.
+PO_SSID may be either a full Socket.IO auth frame or a raw SSID cookie token.
+If it is a raw token, PO_UID must also be supplied as a GitHub Actions secret.
 """
 import json
 import logging
 import os
-import re
 import sys
 import time
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
 
-def parse_demo_auth_frame(raw: str) -> Dict[str, Any]:
-    """Parse a Pocket Option Socket.IO auth frame and enforce demo mode."""
+def parse_demo_auth_frame(raw: str, uid: str = "") -> Tuple[Dict[str, Any], str]:
+    """Return a validated demo auth payload and complete Socket.IO frame."""
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("PO_SSID is missing.")
 
-    frame = raw.strip()
-    # Accept a copied Socket.IO event frame, not a bare session token.
-    if frame.startswith("42"):
-        frame = frame[2:].strip()
+    supplied = raw.strip()
+    if supplied.startswith("SSID="):
+        supplied = supplied.split("=", 1)[1].strip().strip('"').strip("'")
 
-    try:
-        message = json.loads(frame)
-    except json.JSONDecodeError as exc:
+    if supplied.startswith("42"):
+        try:
+            message = json.loads(supplied[2:].strip())
+        except json.JSONDecodeError as exc:
+            raise ValueError("PO_SSID contains an invalid Socket.IO auth frame.") from exc
+        if not (
+            isinstance(message, list)
+            and len(message) == 2
+            and message[0] == "auth"
+            and isinstance(message[1], dict)
+        ):
+            raise ValueError('PO_SSID must contain the Socket.IO ["auth", {...}] message.')
+        payload = message[1]
+        if str(payload.get("isDemo", "")).strip() not in {"1", "true", "True"}:
+            raise ValueError(
+                "Safety stop: this integration accepts Demo sessions only "
+                "(isDemo must be 1). No connection was attempted."
+            )
+        if not payload.get("session") or not payload.get("uid"):
+            raise ValueError("The auth frame must contain both session and uid.")
+        return payload, supplied
+
+    # A cookie copied from browser storage is often just the session token.
+    # It has no account UID or account-mode metadata, so require UID separately
+    # and explicitly construct a demo-only auth payload.
+    if any(ch.isspace() for ch in supplied) or ";" in supplied:
+        raise ValueError("PO_SSID must be a raw SSID cookie value or a full 42[\"auth\", ...] frame.")
+    if not uid.strip():
         raise ValueError(
-            'PO_SSID must be the complete auth frame, beginning with '
-            '42["auth",...]. A session token by itself is not enough.'
-        ) from exc
-
-    if not (
-        isinstance(message, list)
-        and len(message) == 2
-        and message[0] == "auth"
-        and isinstance(message[1], dict)
-    ):
-        raise ValueError('PO_SSID must contain the Socket.IO ["auth", {...}] message.')
-
-    payload = message[1]
-    if not payload.get("session") or not payload.get("uid"):
-        raise ValueError("The auth frame must contain both session and uid.")
-
-    demo_value = payload.get("isDemo")
-    if str(demo_value).strip() not in {"1", "true", "True"}:
-        raise ValueError(
-            "Safety stop: this integration accepts Demo sessions only "
-            "(isDemo must be 1). No connection was attempted."
+            "PO_SSID is a raw session token. Add your numeric Pocket Option account UID "
+            "as a separate GitHub Repository secret named PO_UID."
         )
+    try:
+        numeric_uid = int(uid.strip())
+    except ValueError as exc:
+        raise ValueError("PO_UID must contain the numeric account UID, not your email or password.") from exc
+    if numeric_uid <= 0:
+        raise ValueError("PO_UID must be a positive numeric account UID.")
 
-    # Reject alternate auth dialects rather than silently mis-handle them.
-    if "sessionToken" in payload and "session" not in payload:
-        raise ValueError("Unsupported auth frame format. Capture the session/isDemo auth frame.")
-
-    return payload
+    payload = {
+        "session": supplied,
+        "isDemo": 1,
+        "uid": numeric_uid,
+        "platform": 1,
+    }
+    frame = "42" + json.dumps(["auth", payload], separators=(",", ":"))
+    return payload, frame
 
 
 def run_check() -> int:
     raw_ssid = os.environ.get("PO_SSID", "")
+    uid = os.environ.get("PO_UID", "")
     try:
-        parse_demo_auth_frame(raw_ssid)
+        _, auth_frame = parse_demo_auth_frame(raw_ssid, uid)
     except ValueError as exc:
         print(f"CONFIGURATION ERROR: {exc}")
         return 2
@@ -75,15 +89,14 @@ def run_check() -> int:
 
     client = None
     try:
-        print("Pocket Option demo auth frame validated.")
-        client = PocketOption(raw_ssid)
+        print("Pocket Option demo authentication configuration validated.")
+        client = PocketOption(auth_frame)
         connected, error = client.connect()
         if not connected:
             print(f"CONNECTION FAILED: {error or 'Authentication or WebSocket connection failed.'}")
             return 4
 
         print("WEBSOCKET CONNECTED: Pocket Option accepted the demo session.")
-        # Give the server a moment to send initial account and asset updates.
         deadline = time.time() + 12
         balance = None
         assets = {}
