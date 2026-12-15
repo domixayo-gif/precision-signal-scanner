@@ -46,4 +46,5 @@ jobs:
       - name: Connect to Pocket Option Demo (read-only)
         env:
           PO_SSID: ${{ secrets.PO_SSID }}
+          PO_UID: ${{ secrets.PO_UID }}
         run: python pocketoption_demo_check.py
