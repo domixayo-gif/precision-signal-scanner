@@ -2,6 +2,13 @@ name: Pocket Option Demo Connection Check
 
 on:
   workflow_dispatch:
+  push:
+    branches: [pocketoption-demo-integration]
+    paths:
+      - "pocketoption_demo_check.py"
+      - "test_pocketoption_demo_check.py"
+      - "requirements-pocketoption.txt"
+      - ".github/workflows/pocketoption-demo-check.yml"
 
 permissions:
   contents: read
@@ -15,7 +22,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
-      PO_SSID: ${{ secrets.PO_SSID }}
       PYTHONUNBUFFERED: "1"
 
     steps:
@@ -38,4 +44,6 @@ jobs:
           python -m unittest test_pocketoption_demo_check -v
 
       - name: Connect to Pocket Option Demo (read-only)
+        env:
+          PO_SSID: ${{ secrets.PO_SSID }}
         run: python pocketoption_demo_check.py
