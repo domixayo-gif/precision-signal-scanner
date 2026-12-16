@@ -95,6 +95,12 @@ class PrecisionFusionTests(unittest.TestCase):
         self.assertIsNone(signal)
         self.assertIn("timestamp", reason)
 
+    def test_ema_step_receives_the_five_minute_candles(self):
+        patches = self.patch_all()
+        with patches[0], patches[1], patches[2] as ema_mock, patches[3], patches[4], patches[5]:
+            fusion.calculate_signal("EURUSD", self.one_minute, self.five_minute)
+        self.assertIs(ema_mock.call_args[0][3], self.five_minute)
+
     def test_insufficient_five_minute_data_blocks_signal(self):
         signal, reason = fusion.calculate_signal(
             "EURUSD", self.one_minute, self.five_minute[:40]

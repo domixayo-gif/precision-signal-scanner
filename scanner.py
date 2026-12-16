@@ -56,11 +56,14 @@ LATE_RESPONSE_WAIT_SECONDS, HISTORY_SETTLE_SECONDS, RESULT_EXTRA_WAIT_SECONDS = 
 MAX_CONSECUTIVE_ORDER_TIMEOUTS = 3
 HISTORY_LOCK_WAIT_SECONDS = 2
 MARKET_MODE = "BOTH"
+# The newest candle the broker returns is still forming and is dropped, so ask for
+# more 5-minute candles than the strategies need (EMA needs 80 closed).
+FIVE_MIN_FETCH_COUNT = 100
 STRATEGY_SETTINGS = {
     "B": {"name": "Breakout & Retest", "expiry_minutes": 2, "scan_interval_seconds": 30, "lookback": 60},
     "M": {"name": "Momentum 10", "expiry_minutes": 1, "scan_interval_seconds": 60, "lookback": 50},
     "E": {"name": "EMA Precision Pullback — EMA20/50 + ADX/DI + CHOP25/ATR + 5m trend", "expiry_minutes": 2, "scan_interval_seconds": 30, "lookback": 300},
-    "F": {"name": "Precision Fusion X — Strict Confluence", "expiry_minutes": 2, "scan_interval_seconds": 30, "lookback": 80},
+    "F": {"name": "Precision Fusion X — Strict Confluence", "expiry_minutes": 2, "scan_interval_seconds": 30, "lookback": 300},
 }
 ACTIVE_STRATEGY = "E"
 STRATEGY_GENERATION = 0
@@ -790,7 +793,7 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
             elif strategy == "E":
                 # EMA Precision requires 260 closed 1-minute candles plus
                 # 80 closed 5-minute candles for higher-timeframe alignment.
-                trend_candles = fetch_candles(asset, timeframe=300, count=80)
+                trend_candles = fetch_candles(asset, timeframe=300, count=FIVE_MIN_FETCH_COUNT)
                 if trend_candles is None:
                     signal, reason = None, "5-minute EMA trend candle request timed out"
                 else:
@@ -800,7 +803,7 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
                         asset, closed, CANDLE_SECONDS, closed_trend
                     )
             else:
-                trend_candles = fetch_candles(asset, timeframe=300, count=80)
+                trend_candles = fetch_candles(asset, timeframe=300, count=FIVE_MIN_FETCH_COUNT)
                 if trend_candles is None:
                     signal, reason = None, "5-minute candle request timed out"
                 else:

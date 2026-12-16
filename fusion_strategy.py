@@ -127,7 +127,8 @@ def calculate_signal(asset, candles_1m, candles_5m, candle_seconds=60):
         if momentum is None:
             return None, "Momentum 10: " + (momentum_reason or "no signal")
 
-        ema_signal, ema_reason = calculate_ema_signal(asset, candles_1m, candle_seconds)
+        ema_signal, ema_reason = calculate_ema_signal(
+            asset, candles_1m, candle_seconds, candles_5m)
         if ema_signal is None:
             return None, "EMA/ADX/RSI: " + (ema_reason or "no signal")
 
