@@ -1859,6 +1859,10 @@ def main():
                 completed_results = completed.get("results", [])
                 if completed_results and not completed.get("manual") and not completed.get("auto_eligible"):
                     strategy = completed.get("strategy", ACTIVE_STRATEGY)
+                    if STRATEGY_SETTINGS.get(strategy, {}).get("signal_only"):
+                        logging.info("%d %s signal(s) recorded in the journal (signal-only strategy; no order is ever placed).",
+                                     len(completed_results), strategy)
+                        continue
                     logging.warning("%d valid %s setup(s) found but AUTO_MODE was OFF when this scan started; no order submitted.",
                                     len(completed_results), strategy)
                     telegram_send(f"🔔 {len(completed_results)} VALID {strategy} SETUP(S) FOUND\nAUTO MODE is OFF, so no order was submitted.\nSend START AUTO to enable PRACTICE execution.")
