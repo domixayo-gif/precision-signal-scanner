@@ -4,12 +4,13 @@
 
 ## Safety defaults
 - DEMO (PRACTICE) order execution is ON by default once AUTO is started. `ORDER_EXECUTION=off` turns
-  all order placement off. Real-money trading is not supported: the PRACTICE account is verified before every order.
+  all order placement off. Real-money trading is possible only when the owner authorizes it (see `LIVE_TRADING.md`); the default is PRACTICE and the account mode is verified before every order.
 - Every order uses the same fixed stake (`STAKE` in `scanner.py`). There is no martingale, grid or recovery staking.
 - An order request that gets no answer within 12 s is NOT forgotten: the pair stays reserved, a late reply is
   tracked, and otherwise the broker history is checked after expiry. If nothing matches it is reported as
   "ORDER UNKNOWN" and excluded from P/L (never guessed).
-- Automatic safety stops affect only the current run. Only your STOP AUTO / strategy switch is saved to the repo.
+- Safety stops (daily loss limit $10, +$10 run profit stop, 50-trade cap, repeated timeouts, account-mode or balance problems) switch AUTO OFF and the OFF state is saved. AUTO is never resumed automatically afterwards; only your START AUTO restarts it. Only a temporary connection drop resumes by itself.
+- AUTO state is also saved to `STATE_DIR/auto_mode.json`, so a VPS without a GitHub token keeps it across restarts.
 
 ## Environment variables
 See `.env.example`. Required to scan: `IQ_EMAIL`, `IQ_PASSWORD`. Required for alerts/commands:
