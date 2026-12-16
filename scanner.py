@@ -8,14 +8,14 @@ from breakout_retest_filter import build_entry_signal
 from trend_filter import classify_trend, is_strong_trend
 from execution_guard import TradeExposureGuard, classify_profit
 from broker_results import get_binary_option_net_profit
-from ema_martingale import (stake_for_step, required_balance_from_step,
-                            next_step_after_result, MAX_STEPS)
+from order_tracking import parse_order_response, match_unrecorded_order
 from momentum_strategy import calculate_signal as calculate_momentum_signal
 from ema_strategy import calculate_signal as calculate_ema_signal
 from session_reporting import SessionLedger
 from ema_trade_history import EmaTradeHistory
 from fusion_strategy import calculate_signal as calculate_fusion_signal
 import base64, json
+from runtime_safety import setup_logging, order_execution_enabled, reconnect_delay
 
 def select_breakout_expiry(direction, trend_5m, trend_15m, strong_15m=False):
     """Choose 5/10/15m from closed higher-timeframe trend alignment.
@@ -34,7 +34,9 @@ def select_breakout_expiry(direction, trend_5m, trend_15m, strong_15m=False):
 
 # PURE BREAKOUT & RETEST — PRACTICE ONLY.
 BOT_NAME = "Breakout & Retest IQ Option Scanner"
-AUTO_TRADING_ALLOWED = True
+# Orders are placed ONLY when the environment variable ORDER_EXECUTION=demo is set.
+# Default (unset) = scan and alert only; no orders, even if AUTO was saved as ON.
+AUTO_TRADING_ALLOWED = order_execution_enabled()
 STAKE, EXPIRY_MINUTES, CANDLE_SECONDS, LOOKBACK_CANDLES = 1.0, 2, 60, 60
 MIN_CLOSED_CANDLES = 28
 SCAN_INTERVAL_SECONDS, REQUEST_PAUSE_SECONDS, RECONNECT_SECONDS = 30, 0.12, 30
@@ -42,7 +44,11 @@ HEARTBEAT_SECONDS, REQUEST_TIMEOUT = 300, 15
 MAX_SYMBOLS_PER_SCAN, TOP_SIGNALS, PROGRESS_EVERY = 40, 3, 10
 MAX_SIGNAL_AGE_SECONDS, ORDER_REQUEST_TIMEOUT = 90, 12
 MAX_CONCURRENT_TRADES = 3
-MAX_TRADES_PER_AUTO_SESSION = 50
+MAX_TRADES_PER_AUTO_SESSION = max(0, int(float(os.getenv("MAX_TRADES_PER_AUTO_SESSION", "50") or 50)))  # 0 = no cap
+RUN_PROFIT_TARGET = max(0.0, float(os.getenv("RUN_PROFIT_TARGET", "0") or 0))  # 0 = off
+LATE_RESPONSE_WAIT_SECONDS, HISTORY_SETTLE_SECONDS, RESULT_EXTRA_WAIT_SECONDS = 90, 20, 90
+MAX_CONSECUTIVE_ORDER_TIMEOUTS = 3
+HISTORY_LOCK_WAIT_SECONDS = 2
 MARKET_MODE = "BOTH"
 STRATEGY_SETTINGS = {
     "B": {"name": "Breakout & Retest", "expiry_minutes": 2, "scan_interval_seconds": 30, "lookback": 60},
@@ -59,7 +65,7 @@ GITHUB_REF_NAME = os.getenv("GITHUB_REF_NAME", "main")
 FIVE_MINUTE_TREND_FILTER_ENABLED = True
 IQ_EMAIL, IQ_PASSWORD = os.getenv("IQ_EMAIL", ""), os.getenv("IQ_PASSWORD", "")
 TELEGRAM_TOKEN, TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_TOKEN", ""), os.getenv("TELEGRAM_CHAT_ID", "")
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+setup_logging()  # redacted console + optional rotating file log (LOG_DIR); crash hooks
 try:
     IQ_Option._IQ_Option__get_digital_open = lambda self: None
 except Exception:
@@ -98,9 +104,7 @@ SESSION_LEDGER = SessionLedger()
 EMA_TRADE_HISTORY = EmaTradeHistory()
 SESSION_REPORT_LOCK = threading.Lock()
 LAST_ORDER_STATUS = "No order attempt yet"
-EMA_MARTINGALE_STATUS = "READY — fixed $1 → $2 → $4 EMA martingale"
-EMA_SEQUENCE_LOSSES = 0.0
-EMA_LAST_PAYOUT = None
+ORDER_UNKNOWN = CONSECUTIVE_ORDER_TIMEOUTS = UNKNOWN_ORDER_COUNTER = 0
 
 
 def utc_now():
@@ -203,6 +207,7 @@ def send_session_report_if_ready():
 def connect_iq(timeout=40):
     """Connect without allowing a stalled IQ Option handshake to freeze the scanner loop."""
     global IQ
+    logging.info("BROKER CONNECTING (PRACTICE account).")
     if not IQ_EMAIL or not IQ_PASSWORD:
         raise RuntimeError("Missing IQ_EMAIL or IQ_PASSWORD secret.")
 
@@ -250,7 +255,7 @@ def connect_iq(timeout=40):
     IQ = result[1]
     balance = result[2]
     logging.info("Connected in PRACTICE. Balance %s", money(balance))
-    telegram_send(f"🟢 IQ OPTION CONNECTED\nAccount: PRACTICE ONLY\nBalance: {money(balance)}\nSelected strategy: {ACTIVE_STRATEGY} — {STRATEGY_SETTINGS[ACTIVE_STRATEGY]['name']}\nAUTO MODE: {'ON' if AUTO_MODE else 'OFF'}\nEMA: fixed $1 → $2 → $4 martingale; 2-minute expiry.\nManual scans never place trades.")
+    telegram_send(f"🟢 IQ OPTION CONNECTED\nAccount: PRACTICE ONLY\nBalance: {money(balance)}\nSelected strategy: {ACTIVE_STRATEGY} — {STRATEGY_SETTINGS[ACTIVE_STRATEGY]['name']}\nAUTO MODE: {'ON' if AUTO_MODE else 'OFF'}\nFixed stake, no martingale or recovery staking.\nManual scans never place trades.")
 
 def practice_mode_verified(timeout=15):
     client = IQ
@@ -809,6 +814,8 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
                 stamp = int(signal["candle_time"])
                 age = time.time() - stamp
                 signal_key = f"{strategy}:{asset}"
+                logging.info("SIGNAL FOUND: strategy=%s asset=%s direction=%s candle_age=%.0fs (order placed only if AUTO and ORDER_EXECUTION=demo)",
+                             strategy, asset, str(signal.get("direction", "")).upper(), age)
                 if age > MAX_SIGNAL_AGE_SECONDS or age < -5:
                     rejected["signal candle is stale"] = rejected.get("signal candle is stale", 0) + 1
                 elif manual:
@@ -894,8 +901,202 @@ def start_scan(manual=False):
     return True
 
 
+def _parse_int_env(name, default):
+    try:
+        return int(float(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
+
+def _handle_cap_and_target():
+    """Stop AUTO (this run only) when a configured run limit has been reached."""
+    with STATE_LOCK:
+        cap_hit = MAX_TRADES_PER_AUTO_SESSION > 0 and AUTO_SESSION_ACCEPTED >= MAX_TRADES_PER_AUTO_SESSION
+        target_hit = RUN_PROFIT_TARGET > 0 and SESSION_LEDGER.net_profit >= RUN_PROFIT_TARGET
+    if target_hit and AUTO_MODE:
+        set_auto(False, f"Run profit target of {money(RUN_PROFIT_TARGET)} confirmed", persist=False)
+        telegram_send(f"🎯 RUN TARGET REACHED — confirmed net P/L is {money(RUN_PROFIT_TARGET)} or higher. AUTO is OFF for this run.")
+    elif cap_hit and AUTO_MODE:
+        set_auto(False, f"{MAX_TRADES_PER_AUTO_SESSION} accepted trades reached", persist=False)
+        telegram_send(f"🛑 AUTO MODE OFF — {MAX_TRADES_PER_AUTO_SESSION} accepted PRACTICE trades reached for this run.")
+
+
+def _track_order_result(client, order_id, asset, direction, stake, expiry_minutes, strategy):
+    """Wait for the broker-confirmed result in the background (never blocks the scan loop)."""
+    global LAST_ORDER_STATUS
+    try:
+        if not practice_mode_verified():
+            raise RuntimeError("PRACTICE account verification failed before result lookup")
+        net_profit = get_binary_option_net_profit(
+            client, order_id, lock=client_api_lock(client),
+            timeout=expiry_minutes * 60 + RESULT_EXTRA_WAIT_SECONDS)
+    except Exception as exc:
+        with STATE_LOCK:
+            SESSION_LEDGER.mark_unconfirmed(order_id)
+            TRADE_EXPOSURE.complete(order_id)
+        if strategy == "E":
+            try:
+                EMA_TRADE_HISTORY.record_result(order_id, "UNVERIFIED")
+            except Exception:
+                logging.exception("Could not mark EMA CSV history row unverified.")
+        LAST_ORDER_STATUS = f"RESULT UNVERIFIED: order {order_id}"
+        logging.error("RESULT UNVERIFIED for order %s: %s", order_id, exc)
+        telegram_send(f"⚠️ RESULT NOT VERIFIED\nOrder {order_id} ({display_asset(asset)} {direction.upper()}).\nIt is excluded from P/L. Reason: {str(exc)[:180]}")
+        send_session_report_if_ready()
+        return
+    outcome = classify_profit(net_profit)
+    try:
+        balance_after = float(client.get_balance())
+    except Exception:
+        balance_after = None
+    with STATE_LOCK:
+        SESSION_LEDGER.record_result(order_id, net_profit)
+        if strategy == "E":
+            try:
+                EMA_TRADE_HISTORY.record_result(order_id, outcome, net_profit, balance_after=balance_after)
+            except Exception:
+                logging.exception("Could not update EMA CSV history with broker result.")
+        TRADE_EXPOSURE.complete(order_id)
+    LAST_ORDER_STATUS = f"RESULT CONFIRMED: {outcome} on order {order_id} (net {money(net_profit)})"
+    logging.info("RESULT CONFIRMED order=%s asset=%s outcome=%s net=%s", order_id, asset, outcome, money(net_profit))
+    telegram_send(f"{'✅' if outcome == 'WIN' else '🔴' if outcome == 'LOSS' else '⚪'} {outcome}\n{display_asset(asset)} {direction.upper()} — order {order_id}\nNet {money(net_profit)} | Stake {money(stake)} (fixed)")
+    _handle_cap_and_target()
+    send_session_report_if_ready()
+
+
+def _register_accepted_order(client, order_id, asset, direction, stake, expiry_minutes, strategy,
+                             signal, auto_generation, available_balance, candle_time,
+                             accepted_at, reserved_key=None, track=True, late=False):
+    """Record an accepted order everywhere and (optionally) start result tracking."""
+    global ORDER_ACCEPTED, AUTO_SESSION_ACCEPTED, LAST_ORDER_STATUS, CONSECUTIVE_ORDER_TIMEOUTS
+    with STATE_LOCK:
+        ORDER_ACCEPTED += 1
+        AUTO_SESSION_ACCEPTED += 1
+        CONSECUTIVE_ORDER_TIMEOUTS = 0
+        SESSION_LEDGER.record_accepted(order_id, stake, strategy)
+        if reserved_key and TRADE_EXPOSURE.rename(reserved_key, order_id):
+            pass
+        else:
+            TRADE_EXPOSURE.register(order_id, asset, direction, accepted_at,
+                                    expiry_seconds=expiry_minutes * 60)
+        if strategy == "E":
+            try:
+                EMA_TRADE_HISTORY.record_accepted(
+                    order_id, asset, direction, stake, None, accepted_at, expiry_minutes,
+                    {
+                        "session_id": f"{os.getenv('GITHUB_RUN_ID', 'local')}-{auto_generation}",
+                        "strategy": strategy, "market_mode": MARKET_MODE,
+                        "balance_before": available_balance, "candle_time": candle_time,
+                        "price": signal.get("price"), "ema20": signal.get("ema20"),
+                        "ema50": signal.get("ema50"), "rsi14": signal.get("rsi14"),
+                        "adx14": signal.get("adx14"),
+                    })
+            except Exception:
+                logging.exception("Could not write accepted EMA trade to CSV history.")
+    LAST_ORDER_STATUS = f"ACCEPTED{' (late)' if late else ''}: {display_asset(asset)} {direction.upper()} — order {order_id}"
+    logging.info("ORDER ACCEPTED%s order=%s asset=%s direction=%s stake=%s exposure=%d/%d",
+                 " (late confirmation)" if late else "", order_id, asset, direction.upper(),
+                 money(stake), TRADE_EXPOSURE.count(time.time()), MAX_CONCURRENT_TRADES)
+    telegram_send(f"🟡 PRACTICE ORDER ACCEPTED{' (confirmed late)' if late else ''}\n{display_asset(asset)} — {direction.upper()}\nOrder ID: {order_id}\n"
+                  f"Strategy: {strategy} | Stake: {money(stake)} (fixed) | Expiry: {expiry_minutes} minute(s)\n"
+                  f"Open exposure: {TRADE_EXPOSURE.count(time.time())}/{MAX_CONCURRENT_TRADES}\n"
+                  f"Session trades: {AUTO_SESSION_ACCEPTED}" + (f"/{MAX_TRADES_PER_AUTO_SESSION}" if MAX_TRADES_PER_AUTO_SESSION > 0 else " (no cap)"))
+    if track:
+        threading.Thread(target=_track_order_result, name=f"result-{order_id}",
+                         args=(client, order_id, asset, direction, stake, expiry_minutes, strategy),
+                         daemon=True).start()
+    _handle_cap_and_target()
+
+
+def _reconcile_unknown_order(client, result_queue, reserved_key, ctx, requested_at):
+    """Resolve an order request whose acceptance was not confirmed within the request timeout.
+
+    1. Keep listening for a late reply from the same request (until the expiry has passed).
+    2. Otherwise, after expiry, look for exactly one matching trade in the broker's
+       closed-option history (never guessing when ambiguous).
+    The asset stays reserved in the exposure guard meanwhile, so no duplicate order
+    is placed on it.
+    """
+    global LAST_ORDER_STATUS
+    asset, direction, stake = ctx["asset"], ctx["direction"], ctx["stake"]
+
+    def finish(status, response):
+        """Handle a reply from the original request. Returns True when resolved."""
+        if status == "result":
+            accepted, order_id = parse_order_response(response)
+            if accepted:
+                logging.warning("LATE ORDER CONFIRMATION asset=%s order=%s", asset, order_id)
+                _register_accepted_order(client, order_id, asset, direction, stake, ctx["expiry_minutes"],
+                                         ctx["strategy"], ctx["signal"], ctx["auto_generation"],
+                                         ctx["available_balance"], ctx["candle_time"], time.time(),
+                                         reserved_key=reserved_key, late=True)
+                return True
+        with STATE_LOCK:
+            TRADE_EXPOSURE.complete(reserved_key)
+        logging.info("Late reply shows NO order was placed for %s (%s).", asset, status)
+        telegram_send(f"ℹ️ Timed-out order for {display_asset(asset)} {direction.upper()} was NOT placed (reply: {str(response)[:120]}).")
+        return True
+
+    def poll_reply(wait):
+        try:
+            return result_queue.get(timeout=max(0.0, wait))
+        except queue.Empty:
+            return None
+
+    settle_at = requested_at + ctx["expiry_minutes"] * 60 + HISTORY_SETTLE_SECONDS
+    listen_until = max(time.time() + LATE_RESPONSE_WAIT_SECONDS, settle_at)
+    while time.time() < listen_until:
+        reply = poll_reply(min(1.0, listen_until - time.time()))
+        if reply is not None:
+            finish(*reply)
+            return
+    match = None
+    reply = poll_reply(0)
+    if reply is not None:
+        finish(*reply)
+        return
+    # A hung broker call can still hold the client lock. The history request is only a
+    # websocket send, so if the lock cannot be taken quickly, proceed without it.
+    lock = client_api_lock(client)
+    have_lock = lock.acquire(timeout=HISTORY_LOCK_WAIT_SECONDS)
+    payload = None
+    try:
+        api = getattr(client, "api", None)
+        api.get_options_v2_data = None
+        api.get_options_v2(100, "binary,turbo")
+        for _ in range(20):
+            payload = getattr(api, "get_options_v2_data", None)
+            if payload is not None:
+                break
+            time.sleep(0.5)
+    except Exception as exc:
+        logging.error("Broker-history reconciliation failed: %s", exc)
+    finally:
+        if have_lock:
+            lock.release()
+    rows = ((payload.get("msg") or {}).get("closed_options", [])) if isinstance(payload, dict) else []
+    with STATE_LOCK:
+        known = set(SESSION_LEDGER.order_ids) | set(SESSION_LEDGER.unconfirmed)
+    match = match_unrecorded_order(rows, stake, direction, requested_at, known)
+    if match is not None:
+        raw_id = match.get("id")
+        order_id = str(raw_id[0] if isinstance(raw_id, (list, tuple)) else raw_id)
+        logging.warning("TIMED-OUT ORDER FOUND IN BROKER HISTORY asset=%s order=%s", asset, order_id)
+        _register_accepted_order(client, order_id, asset, direction, stake, ctx["expiry_minutes"],
+                                 ctx["strategy"], ctx["signal"], ctx["auto_generation"],
+                                 ctx["available_balance"], ctx["candle_time"], requested_at,
+                                 reserved_key=reserved_key, late=True)
+        return
+    with STATE_LOCK:
+        TRADE_EXPOSURE.complete(reserved_key)
+    LAST_ORDER_STATUS = f"UNTRACKED: {display_asset(asset)} {direction.upper()} — acceptance unknown, nothing found in broker history"
+    logging.error("UNTRACKED ORDER REQUEST asset=%s direction=%s: no reply and no unambiguous match in broker history.", asset, direction)
+    telegram_send(f"⚠️ ORDER UNKNOWN\n{display_asset(asset)} {direction.upper()}: no broker reply and no unambiguous matching trade in broker history. It is NOT in the P/L. Check the practice account manually.")
+
+
 def execute_signal(signal):
-    global ORDER_ATTEMPTS, ORDER_ACCEPTED, ORDER_REJECTED, IN_FLIGHT_ORDER_REQUESTS, LAST_ORDER_STATUS, AUTO_SESSION_ACCEPTED, EMA_MARTINGALE_STATUS, EMA_SEQUENCE_LOSSES, EMA_LAST_PAYOUT
+    global ORDER_ATTEMPTS, ORDER_ACCEPTED, ORDER_REJECTED, ORDER_UNKNOWN, IN_FLIGHT_ORDER_REQUESTS
+    global LAST_ORDER_STATUS, CONSECUTIVE_ORDER_TIMEOUTS, UNKNOWN_ORDER_COUNTER
     if not AUTO_TRADING_ALLOWED or not AUTO_MODE:
         return False
     strategy = str(signal.get("strategy", "B")).upper()
@@ -904,13 +1105,12 @@ def execute_signal(signal):
     if auto_generation != AUTO_SESSION_GENERATION:
         logging.info("Skipping queued signal from an older AUTO session generation.")
         return False
-    martingale_followup = bool(signal.get("_martingale_followup")) and strategy == "E"
-    if AUTO_SESSION_ACCEPTED >= MAX_TRADES_PER_AUTO_SESSION and not martingale_followup:
-        set_auto(False, "50 accepted trades reached; no active EMA sequence remains")
-        telegram_send("🛑 AUTO MODE OFF — 50 accepted PRACTICE trades reached. No new trade sequence will start.")
+    if MAX_TRADES_PER_AUTO_SESSION > 0 and AUTO_SESSION_ACCEPTED >= MAX_TRADES_PER_AUTO_SESSION:
+        set_auto(False, f"{MAX_TRADES_PER_AUTO_SESSION} accepted trades reached", persist=False)
+        telegram_send(f"🛑 AUTO MODE OFF — {MAX_TRADES_PER_AUTO_SESSION} accepted PRACTICE trades reached.")
         return False
     if not practice_mode_verified():
-        set_auto(False, "PRACTICE mode could not be verified")
+        set_auto(False, "PRACTICE mode could not be verified", persist=False)
         telegram_send("🛑 AUTO STOPPED: PRACTICE mode could not be verified.")
         return False
     if strategy != ACTIVE_STRATEGY or generation != STRATEGY_GENERATION:
@@ -923,13 +1123,11 @@ def execute_signal(signal):
     age = time.time() - candle_time
     max_age = int(signal.get("max_signal_age_seconds", MAX_SIGNAL_AGE_SECONDS))
     signal_key = f"{strategy}:{asset}"
-    martingale_step = int(signal.get("_martingale_step", 1)) if strategy == "E" else 1
-    order_stake = stake_for_step(martingale_step) if strategy == "E" else STAKE
-    current_payout = None
-    if (age > max_age or age < -5) and not martingale_followup:
+    order_stake = STAKE  # fixed; never changed by any result
+    if age > max_age or age < -5:
         logging.info("Skipping stale %s signal %s (age %.1fs)", strategy, asset, age)
         return False
-    if not asset or direction not in ("call", "put") or (LAST_SIGNAL_BY_ASSET.get(signal_key) == str(candle_time) and not martingale_followup):
+    if not asset or direction not in ("call", "put") or LAST_SIGNAL_BY_ASSET.get(signal_key) == str(candle_time):
         return False
     with STATE_LOCK:
         allowed, exposure_reason = TRADE_EXPOSURE.can_open(asset, time.time())
@@ -937,23 +1135,16 @@ def execute_signal(signal):
             logging.info("Skipping %s %s: %s (open trades %d/%d).",
                          asset, direction.upper(), exposure_reason,
                          TRADE_EXPOSURE.count(time.time()), MAX_CONCURRENT_TRADES)
-            if martingale_followup:
-                EMA_MARTINGALE_STATUS = f"PAUSED — follow-up blocked by exposure guard: {exposure_reason}"
-                set_auto(False, "EMA martingale follow-up blocked by exposure guard")
-                telegram_send("🛑 EMA MARTINGALE PAUSED — the next same-direction step was blocked by the open-trade safety limit. AUTO is OFF; no new $1 sequence will start.")
             return False
     client = IQ
-    available_balance = None
-    if strategy == "E":
-        try:
-            available_balance = safe_float(client.get_balance(), 0.0)
-        except Exception:
-            available_balance = 0.0
-        if available_balance < required_balance_from_step(martingale_step):
-            EMA_MARTINGALE_STATUS = "PAUSED — insufficient balance for remaining $1/$2/$4 sequence"
-            set_auto(False, "Insufficient PRACTICE balance for EMA martingale")
-            telegram_send("EMA martingale paused: insufficient PRACTICE balance for remaining $1/$2/$4 steps; no order placed.")
-            return False
+    try:
+        available_balance = safe_float(client.get_balance(), 0.0)
+    except Exception:
+        available_balance = 0.0
+    if available_balance < order_stake:
+        set_auto(False, "Insufficient PRACTICE balance", persist=False)
+        telegram_send("🛑 AUTO OFF: insufficient PRACTICE balance for the fixed stake; no order placed.")
+        return False
     # Mark this candle before sending the request, so a timed-out request is never retried for the same candle.
     LAST_SIGNAL_BY_ASSET[signal_key] = str(candle_time)
     result_queue = queue.Queue(maxsize=1)
@@ -962,37 +1153,39 @@ def execute_signal(signal):
             if not practice_mode_verified():
                 result_queue.put(("safety", "PRACTICE verification failed"))
                 return
-            with STATE_LOCK:
-                if (not AUTO_MODE or auto_generation != AUTO_SESSION_GENERATION
-                        or strategy != ACTIVE_STRATEGY or generation != STRATEGY_GENERATION):
+            # Never hold STATE_LOCK across a broker call: a hung request must not freeze the bot.
+            def _still_wanted():
+                return (AUTO_MODE and auto_generation == AUTO_SESSION_GENERATION
+                        and strategy == ACTIVE_STRATEGY and generation == STRATEGY_GENERATION)
+            if not _still_wanted():
+                result_queue.put(("cancelled", "strategy changed before order submission"))
+                return
+            with client_api_lock(client):
+                if not _still_wanted():
                     result_queue.put(("cancelled", "strategy changed before order submission"))
                     return
-                with client_api_lock(client):
-                    if not callable(getattr(client, "buy_by_raw_expirations", None)):
-                        raise RuntimeError("Installed IQ Option API does not support explicit expiry timestamps; order was not submitted.")
-                    # Resolve the exact broker asset from the latest TURBO discovery
-                    # snapshot. Preserve -op / -OTC suffixes for broker ID lookup;
-                    # the canonical symbol remains reserved for candle analysis.
-                    broker_asset = BROKER_ACTIVE_NAMES.get(asset)
-                    if not broker_asset:
-                        result_queue.put(("unavailable", "No exact TURBO broker asset mapping from discovery"))
-                        return
-                    active_id = find_enabled_turbo_active_id(LAST_TURBO_INIT_INFO, broker_asset)
-                    if active_id is None:
-                        result_queue.put(("unavailable", "Asset is not enabled in the latest TURBO availability snapshot"))
-                        return
-                    if not isinstance(getattr(OP_code, "ACTIVES", None), dict):
-                        result_queue.put(("unavailable", "IQ Option active-ID table is unavailable"))
-                        return
-                    OP_code.ACTIVES[broker_asset] = active_id
-                    server_time = getattr(getattr(getattr(client, "api", None), "timesync", None),
-                                          "server_timestamp", None)
-                    from order_expiry import calculate_raw_expiry
-                    raw_expiry = calculate_raw_expiry(server_time, expiry_minutes)
-                    option_type = "turbo" if expiry_minutes <= 5 else "binary"
-                    response = client.buy_by_raw_expirations(
-                        order_stake, broker_asset, direction, option_type, raw_expiry
-                    )
+                if not callable(getattr(client, "buy_by_raw_expirations", None)):
+                    raise RuntimeError("Installed IQ Option API does not support explicit expiry timestamps; order was not submitted.")
+                broker_asset = BROKER_ACTIVE_NAMES.get(asset)
+                if not broker_asset:
+                    result_queue.put(("unavailable", "No exact TURBO broker asset mapping from discovery"))
+                    return
+                active_id = find_enabled_turbo_active_id(LAST_TURBO_INIT_INFO, broker_asset)
+                if active_id is None:
+                    result_queue.put(("unavailable", "Asset is not enabled in the latest TURBO availability snapshot"))
+                    return
+                if not isinstance(getattr(OP_code, "ACTIVES", None), dict):
+                    result_queue.put(("unavailable", "IQ Option active-ID table is unavailable"))
+                    return
+                OP_code.ACTIVES[broker_asset] = active_id
+                server_time = getattr(getattr(getattr(client, "api", None), "timesync", None),
+                                      "server_timestamp", None)
+                from order_expiry import calculate_raw_expiry
+                raw_expiry = calculate_raw_expiry(server_time, expiry_minutes)
+                option_type = "turbo" if expiry_minutes <= 5 else "binary"
+                response = client.buy_by_raw_expirations(
+                    order_stake, broker_asset, direction, option_type, raw_expiry
+                )
             result_queue.put(("result", response))
         except Exception as exc:
             try:
@@ -1001,6 +1194,7 @@ def execute_signal(signal):
                 pass
     ORDER_ATTEMPTS += 1
     IN_FLIGHT_ORDER_REQUESTS += 1
+    requested_at = time.time()
     LAST_ORDER_STATUS = f"REQUEST SENT: {display_asset(asset)} {direction.upper()}; awaiting broker confirmation"
     logging.info("ORDER REQUEST attempt=%d strategy=%s asset=%s direction=%s stake=%s expiry=%sm",
                  ORDER_ATTEMPTS, strategy, asset, direction.upper(), money(order_stake), expiry_minutes)
@@ -1008,13 +1202,29 @@ def execute_signal(signal):
     try:
         status, response = result_queue.get(timeout=ORDER_REQUEST_TIMEOUT)
     except queue.Empty:
+        # The broker may still accept this order. Do NOT forget it: reserve the
+        # asset, keep listening for the late reply, then reconcile with history.
         IN_FLIGHT_ORDER_REQUESTS = max(0, IN_FLIGHT_ORDER_REQUESTS - 1)
-        ORDER_REJECTED += 1
+        ORDER_UNKNOWN += 1
+        CONSECUTIVE_ORDER_TIMEOUTS += 1
+        UNKNOWN_ORDER_COUNTER += 1
+        reserved_key = f"unknown-{UNKNOWN_ORDER_COUNTER}"
         with STATE_LOCK:
             SESSION_LEDGER.note_unknown_order_request()
-        LAST_ORDER_STATUS = f"TIMEOUT: {display_asset(asset)} {direction.upper()}; broker acceptance unknown"
-        set_auto(False, "Order request timed out; no retry made")
-        telegram_send(f"⚠️ AUTO STOPPED — ORDER RESPONSE TIMED OUT\n{display_asset(asset)} {direction.upper()}\nNo retry was made for this candle. Check the practice account before restarting.")
+            TRADE_EXPOSURE.register(reserved_key, asset, direction, requested_at,
+                                    expiry_seconds=expiry_minutes * 60 + LATE_RESPONSE_WAIT_SECONDS)
+        LAST_ORDER_STATUS = f"TIMEOUT: {display_asset(asset)} {direction.upper()}; acceptance unknown — reconciling"
+        logging.warning("ORDER REQUEST TIMED OUT after %ss: %s %s — asset reserved, reconciling (timeout %d in a row).",
+                        ORDER_REQUEST_TIMEOUT, asset, direction.upper(), CONSECUTIVE_ORDER_TIMEOUTS)
+        telegram_send(f"⚠️ ORDER RESPONSE TIMED OUT\n{display_asset(asset)} {direction.upper()}\nThe order may or may not exist. The pair is reserved and I will reconcile it with the broker. No retry was made.")
+        if CONSECUTIVE_ORDER_TIMEOUTS >= MAX_CONSECUTIVE_ORDER_TIMEOUTS:
+            set_auto(False, f"{CONSECUTIVE_ORDER_TIMEOUTS} consecutive order timeouts", persist=False)
+            telegram_send("🛑 AUTO OFF for this run: repeated order timeouts. Check the broker connection, then send START AUTO.")
+        ctx = {"asset": asset, "direction": direction, "stake": order_stake, "expiry_minutes": expiry_minutes,
+               "strategy": strategy, "signal": signal, "auto_generation": auto_generation,
+               "available_balance": available_balance, "candle_time": candle_time}
+        threading.Thread(target=_reconcile_unknown_order, name=f"reconcile-{UNKNOWN_ORDER_COUNTER}",
+                         args=(client, result_queue, reserved_key, ctx, requested_at), daemon=True).start()
         return False
     IN_FLIGHT_ORDER_REQUESTS = max(0, IN_FLIGHT_ORDER_REQUESTS - 1)
     if status == "cancelled":
@@ -1023,171 +1233,42 @@ def execute_signal(signal):
     if status == "unavailable":
         LAST_ORDER_STATUS = f"SKIPPED — {display_asset(asset)} {direction.upper()}: {response}"
         logging.info("Skipped broker order locally for %s: %s", asset, response)
-        telegram_send(f"⚪ ORDER SKIPPED — NOT SENT TO BROKER\\n{display_asset(asset)} {direction.upper()}\nReason: {str(response)[:180]}")
-        if martingale_followup:
-            EMA_MARTINGALE_STATUS = "PAUSED — follow-up asset unavailable in TURBO market"
-            set_auto(False, "EMA martingale follow-up asset unavailable")
-            telegram_send("🛑 EMA MARTINGALE PAUSED — follow-up asset was not available in the latest TURBO snapshot. AUTO is OFF.")
+        telegram_send(f"⚪ ORDER SKIPPED — NOT SENT TO BROKER\n{display_asset(asset)} {direction.upper()}\nReason: {str(response)[:180]}")
         return False
     if status == "safety":
         ORDER_REJECTED += 1
         LAST_ORDER_STATUS = f"BLOCKED: {display_asset(asset)} {direction.upper()} — PRACTICE verification failed"
-        set_auto(False, response)
-        telegram_send("🛑 AUTO STOPPED: " + response)
+        set_auto(False, str(response), persist=False)
+        telegram_send("🛑 AUTO STOPPED: " + str(response))
         return False
-    if status != "result" or not isinstance(response, (tuple, list)) or len(response) < 2:
-        detail = str(response)
+    if status != "result":
         ORDER_REJECTED += 1
+        detail = str(response)
         LAST_ORDER_STATUS = f"REQUEST ERROR: {display_asset(asset)} {direction.upper()} — {detail[:140]}"
         logging.warning("Order request failed for %s: %r", asset, response)
         telegram_send(f"⚠️ ORDER NOT CONFIRMED\n{display_asset(asset)} {direction.upper()}\nNo trade was confirmed.\nExecution error: {detail[:220]}")
-        if martingale_followup:
-            EMA_MARTINGALE_STATUS = "PAUSED — martingale follow-up order was not accepted"
-            set_auto(False, "EMA martingale follow-up was not accepted")
-            telegram_send("🛑 EMA MARTINGALE PAUSED — follow-up order was not accepted. AUTO is OFF; no fresh sequence will be started automatically.")
         if "insufficient funds" in detail.lower():
-            set_auto(False, "Broker rejected order: insufficient funds")
-            telegram_send("🛑 AUTO MODE OFF — IQ Option reported insufficient funds. No more orders will be attempted. Check the PRACTICE balance before manually restarting.")
+            set_auto(False, "Broker rejected order: insufficient funds", persist=False)
         return False
-    success, order_id = bool(response[0]), response[1]
-    if not success or order_id is None or str(order_id) == "":
+    accepted, order_id = parse_order_response(response)
+    if not accepted:
         ORDER_REJECTED += 1
-        LAST_ORDER_STATUS = f"BROKER REJECTED: {display_asset(asset)} {direction.upper()} — {str(order_id)[:120]}"
+        detail = re.sub(r"[\r\n]+", " ", str(order_id))[:220]
+        LAST_ORDER_STATUS = f"BROKER REJECTED: {display_asset(asset)} {direction.upper()} — {detail[:120]}"
         logging.info("Practice order rejected for %s: %r", asset, response)
-        detail = str(response[1] if len(response) > 1 else "broker returned no order ID")
-        detail = re.sub(r"[\r\n]+", " ", detail)[:220]
         telegram_send(f"⚪ ORDER REJECTED\n{display_asset(asset)} {direction.upper()}\nNo trade was confirmed.\nBroker response: {detail}")
-        if martingale_followup:
-            EMA_MARTINGALE_STATUS = "PAUSED — martingale follow-up was rejected by broker"
-            set_auto(False, "EMA martingale follow-up rejected by broker")
-            telegram_send("🛑 EMA MARTINGALE PAUSED — broker rejected the next step. AUTO is OFF; no fresh sequence will be started automatically.")
         if "insufficient funds" in detail.lower():
-            set_auto(False, "Broker rejected order: insufficient funds")
-            telegram_send("🛑 AUTO MODE OFF — insufficient PRACTICE funds. Resolve the balance issue, then restart AUTO manually.")
+            set_auto(False, "Broker rejected order: insufficient funds", persist=False)
+            telegram_send("🛑 AUTO MODE OFF — insufficient PRACTICE funds.")
         return False
-    accepted_at = time.time()
-    ORDER_ACCEPTED += 1
-    AUTO_SESSION_ACCEPTED += 1
-    with STATE_LOCK:
-        SESSION_LEDGER.record_accepted(order_id, order_stake, strategy)
-        if strategy == "E":
-            try:
-                EMA_TRADE_HISTORY.record_accepted(
-                    order_id, asset, direction, order_stake, current_payout,
-                    accepted_at, expiry_minutes, martingale_step,
-                    {
-                        "session_id": f"{os.getenv('GITHUB_RUN_ID', 'local')}-{auto_generation}",
-                        "strategy": strategy,
-                        "market_mode": MARKET_MODE,
-                        "balance_before": available_balance,
-                        "candle_time": candle_time,
-                        "price": signal.get("price"),
-                        "ema20": signal.get("ema20"),
-                        "ema50": signal.get("ema50"),
-                        "rsi14": signal.get("rsi14"),
-                        "adx14": signal.get("adx14"),
-                    },
-                )
-            except Exception:
-                logging.exception("Could not write accepted EMA trade to CSV history.")
-        if SESSION_LEDGER.ended and strategy != "E":
-            SESSION_LEDGER.mark_unconfirmed(order_id)
-    LAST_ORDER_STATUS = f"ACCEPTED: {display_asset(asset)} {direction.upper()} — order {order_id}"
-    with STATE_LOCK:
-        TRADE_EXPOSURE.register(order_id, asset, direction, accepted_at,
-                                expiry_seconds=expiry_minutes * 60)
-    step_note = f" | EMA recovery attempt {martingale_step}/{MAX_STEPS}" if strategy == "E" else ""
-    telegram_send(f"🟡 PRACTICE ORDER ACCEPTED\n{display_asset(asset)} — {direction.upper()}\nOrder ID: {order_id}\n"
-                  f"Strategy: {strategy} | Stake: {money(order_stake)}{step_note} | Expiry: {expiry_minutes} minute(s)\n"
-                  f"Open exposure: {TRADE_EXPOSURE.count(time.time())}/{MAX_CONCURRENT_TRADES}\n"
-                  f"Session trades: {AUTO_SESSION_ACCEPTED}/{MAX_TRADES_PER_AUTO_SESSION}\n"
-                  f"EMA progression: fixed $1 → $2 → $4; run target: +$10 net.")
-    if AUTO_SESSION_ACCEPTED >= MAX_TRADES_PER_AUTO_SESSION and strategy != "E":
-        set_auto(False, "20 accepted trades reached for this START AUTO session")
-        telegram_send("🛑 AUTO MODE OFF — 20 accepted PRACTICE trades completed in this session.")
-    logging.info("Practice order accepted for %s; order id=%s; exposure=%d/%d",
-                 asset, order_id, TRADE_EXPOSURE.count(time.time()), MAX_CONCURRENT_TRADES)
-    if strategy == "E":
-        EMA_MARTINGALE_STATUS = f"WAITING — step {martingale_step}/{MAX_STEPS}, stake {money(order_stake)}"
-        try:
-            if not practice_mode_verified():
-                raise RuntimeError("PRACTICE account verification failed before EMA result lookup")
-            # Poll the order-specific result cache throughout the expiry window.
-            # This avoids an extra fixed sleep before detecting a confirmed close.
-            result_timeout = expiry_minutes * 60 + 35
-            net_profit = get_binary_option_net_profit(
-                client, order_id, lock=client_api_lock(client), timeout=result_timeout
-            )
-        except Exception as exc:
-            EMA_MARTINGALE_STATUS = f"PAUSED — result unverified for order {order_id}"
-            with STATE_LOCK:
-                SESSION_LEDGER.mark_unconfirmed(order_id)
-            try:
-                EMA_TRADE_HISTORY.record_result(order_id, "UNVERIFIED")
-            except Exception:
-                logging.exception("Could not mark EMA CSV history row unverified.")
-            LAST_ORDER_STATUS = f"RESULT UNVERIFIED: order {order_id}; no martingale retry"
-            set_auto(False, "EMA outcome could not be verified; martingale stopped safely")
-            telegram_send(f"🛑 EMA RECOVERY PAUSED\nOrder {order_id} result could not be verified.\nNo recovery follow-up will be placed. AUTO is OFF.\nReason: {str(exc)[:180]}")
-            send_session_report_if_ready()
-            return True
-        outcome = classify_profit(net_profit)
-        try:
-            balance_after = float(client.get_balance())
-        except Exception:
-            balance_after = None
-        with STATE_LOCK:
-            SESSION_LEDGER.record_result(order_id, net_profit)
-            try:
-                EMA_TRADE_HISTORY.record_result(
-                    order_id, outcome, net_profit, balance_after=balance_after
-                )
-            except Exception:
-                logging.exception("Could not update EMA CSV history with broker result.")
-            if outcome == "LOSS":
-                EMA_SEQUENCE_LOSSES = round(EMA_SEQUENCE_LOSSES + order_stake, 2)
-            else:
-                EMA_SEQUENCE_LOSSES = 0.0
-        with STATE_LOCK:
-            TRADE_EXPOSURE.complete(order_id)
-        LAST_ORDER_STATUS = f"RESULT CONFIRMED: {outcome} on order {order_id} (net {money(net_profit)})"
-        if SESSION_LEDGER.net_profit >= 10.00:
-            EMA_SEQUENCE_LOSSES = 0.0
-            EMA_MARTINGALE_STATUS = "TARGET REACHED — +$10 confirmed net; AUTO stopped for this run"
-            set_auto(False, "EMA run target of +$10 confirmed net profit reached")
-            telegram_send("🎯 EMA RUN TARGET REACHED\nConfirmed net P/L is +$10.00 or higher. AUTO is OFF for this run.\nStart AUTO manually for another independent +$10 run.")
-            send_session_report_if_ready()
-            return True
-        send_session_report_if_ready()
-        next_step = next_step_after_result(outcome, martingale_step)
-        if outcome == "LOSS" and next_step is not None:
-            # The session cap blocks fresh sequences, never a follow-up belonging
-            # to an already accepted EMA recovery sequence.
-            if AUTO_MODE and strategy == ACTIVE_STRATEGY and generation == STRATEGY_GENERATION and practice_mode_verified():
-                next_stake = stake_for_step(next_step)
-                EMA_MARTINGALE_STATUS = f"LOSS CONFIRMED — placing step {next_step}/{MAX_STEPS} at {money(next_stake)} in the same direction"
-                telegram_send(f"🔴 EMA LOSS CONFIRMED\\n{display_asset(asset)} — {direction.upper()}\nNext trade: {money(next_stake)} in the SAME direction, without waiting for another signal.\nMartingale step {next_step}/{MAX_STEPS}.")
-                followup = dict(signal)
-                followup.update({"_martingale_followup": True, "_martingale_step": next_step, "_stake": next_stake})
-                return execute_signal(followup)
-            EMA_MARTINGALE_STATUS = "STOPPED — AUTO off or safety verification failed; recovery sequence paused"
-            telegram_send("⚠️ EMA recovery continuation was not placed because AUTO is OFF or PRACTICE verification failed. No trade was forced.")
-        elif outcome == "LOSS":
-            EMA_SEQUENCE_LOSSES = 0.0
-            EMA_MARTINGALE_STATUS = "3/3 LOSSES — recovery sequence ended; no fourth recovery trade"
-            telegram_send("🛑 EMA RECOVERY SEQUENCE ENDED\nThe third attempt also lost. No fourth recovery trade will be placed. The next fresh EMA signal starts a new sequence.")
-        else:
-            EMA_SEQUENCE_LOSSES = 0.0
-            EMA_MARTINGALE_STATUS = f"{outcome} — recovery sequence reset"
-            telegram_send(f"✅ EMA {outcome}\nOrder {order_id} closed with net {money(net_profit)}. Recovery sequence reset.")
-        if AUTO_SESSION_ACCEPTED >= MAX_TRADES_PER_AUTO_SESSION:
-            set_auto(False, "session cap reached and the active EMA sequence has finished")
-            telegram_send("🛑 AUTO MODE OFF — the 50-trade session cap was reached and the active EMA martingale sequence has now finished. No new sequence will start.")
+    CONSECUTIVE_ORDER_TIMEOUTS = 0
+    _register_accepted_order(client, order_id, asset, direction, order_stake, expiry_minutes, strategy,
+                             signal, auto_generation, available_balance, candle_time, time.time())
     return True
 
 
 def set_auto(enabled, reason="", persist=True):
-    global AUTO_MODE, AUTO_SESSION_GENERATION, AUTO_STOP_REASON, EMA_SEQUENCE_LOSSES, EMA_LAST_PAYOUT, AUTO_START_REQUESTED
+    global AUTO_MODE, AUTO_SESSION_GENERATION, AUTO_STOP_REASON, AUTO_START_REQUESTED
     enabled = bool(enabled)
     transitioned_off = False
     with STATE_LOCK:
@@ -1195,8 +1276,6 @@ def set_auto(enabled, reason="", persist=True):
             if not SESSION_LEDGER.start():
                 logging.warning("AUTO start refused: previous session report is still awaiting a broker result.")
                 return False
-            EMA_SEQUENCE_LOSSES = 0.0
-            EMA_LAST_PAYOUT = None
         if enabled != AUTO_MODE:
             AUTO_SESSION_GENERATION += 1
         clear_pending_execution_queue()
@@ -1402,18 +1481,18 @@ def status_message():
     return (f"📊 IQ OPTION SCANNER STATUS\nConnection: {'CONNECTED' if connected else 'DISCONNECTED'}\n"
             f"Practice verification: {'OK' if practice else 'NOT VERIFIED'}\nBalance: {balance}\n"
             f"Selected strategy: {strategy_label()}\nAUTO MODE: {'ON' if AUTO_MODE else 'OFF'}\n"
-            f"EMA stake: fixed $1 → $2 → $4 | +$10 net target per AUTO run | Expiry: {strategy_expiry()} minute(s)\n"
+            f"Stake: fixed {money(STAKE)} (never changed by results) | Expiry: {strategy_expiry()} minute(s)\n"
             f"AUTO state detail: {AUTO_STOP_REASON}\n"
-            f"EMA recovery status: {EMA_MARTINGALE_STATUS}\n"
-            f"EMA confirmed sequence losses: {money(EMA_SEQUENCE_LOSSES)}\n"
+            f"Order execution: {'DEMO ORDERS ON' if AUTO_TRADING_ALLOWED else 'OFF (scan/alert only)'}\n"
+            f"Unknown-acceptance order requests: {ORDER_UNKNOWN}\n"
             f"Market selection: {MARKET_MODE}\n"
             f"Last discovery mode: {LAST_ASSET_DISCOVERY_MODE}\n"
             f"Asset discovery: {LAST_ASSET_DIAGNOSTIC}\n"
             f"Breakout 5-minute trend filter: {'ON' if FIVE_MINUTE_TREND_FILTER_ENABLED else 'OFF'}\n"
-            f"Order requests: {ORDER_ATTEMPTS} | Accepted: {ORDER_ACCEPTED} | Rejected/timeouts: {ORDER_REJECTED}\n"
+            f"Order requests: {ORDER_ATTEMPTS} | Accepted: {ORDER_ACCEPTED} | Rejected: {ORDER_REJECTED} | Timed-out/unknown: {ORDER_UNKNOWN}\n"
             f"Last order: {LAST_ORDER_STATUS}\n"
             f"Open trades: {TRADE_EXPOSURE.count(time.time())}/{MAX_CONCURRENT_TRADES}\n"
-            f"Trades this AUTO session: {AUTO_SESSION_ACCEPTED}/{MAX_TRADES_PER_AUTO_SESSION}\n"
+            f"Trades this AUTO session: {AUTO_SESSION_ACCEPTED}/{MAX_TRADES_PER_AUTO_SESSION or 'no cap'}\n"
             f"Session P/L (confirmed): {money(SESSION_LEDGER.net_profit)} | W/L/D: {SESSION_LEDGER.wins}/{SESSION_LEDGER.losses}/{SESSION_LEDGER.draws}\n"
 
             f"Discovered assets: {LAST_ASSET_COUNT}\nLast scan: {age}\n"
@@ -1425,12 +1504,13 @@ def status_message():
 
 
 def process_telegram_update(update):
-    global MANUAL_SCAN_REQUESTED, MARKET_MODE, AUTO_SESSION_ACCEPTED, EMA_SEQUENCE_LOSSES
+    global MANUAL_SCAN_REQUESTED, MARKET_MODE, AUTO_SESSION_ACCEPTED
     message = update.get("message") or update.get("callback_query", {}).get("message")
     if not message:
         return
     chat_id = str(message.get("chat", {}).get("id", ""))
-    if TELEGRAM_CHAT_ID and chat_id != str(TELEGRAM_CHAT_ID):
+    # Fail closed: with no configured chat ID, nobody may command the bot.
+    if not TELEGRAM_CHAT_ID or chat_id != str(TELEGRAM_CHAT_ID):
         return
     raw = (message.get("text") or update.get("callback_query", {}).get("data") or "").strip()
     if not raw:
@@ -1445,7 +1525,7 @@ def process_telegram_update(update):
         if not AUTO_TRADING_ALLOWED:
             telegram_send("AUTO is disabled in this scanner.")
         elif not ensure_connection():
-            set_auto(False, "Connection or PRACTICE verification failed")
+            set_auto(False, "Connection or PRACTICE verification failed", persist=False)
             telegram_send("AUTO refused: connection or PRACTICE verification failed. Check STATUS; AUTO remains OFF.")
         else:
             if not AUTO_MODE:
@@ -1453,7 +1533,7 @@ def process_telegram_update(update):
                     telegram_send("⏳ Previous AUTO session is still waiting for its broker result/report. Please wait before starting another session.")
                     return
                 AUTO_SESSION_ACCEPTED = 0
-            telegram_send(f"🟢 AUTO MODE ON\nSelected strategy: {strategy_label()}\nPRACTICE verified. EMA uses fixed $1 → $2 → $4 martingale stakes and a +$10 confirmed net target per run.\nSession limit: {MAX_TRADES_PER_AUTO_SESSION} accepted trades. Max concurrent open trades: {MAX_CONCURRENT_TRADES}; one open trade per asset.\nEach START AUTO begins a fresh independent run; a confirmed P/L report is sent when AUTO ends.")
+            telegram_send(f"🟢 AUTO MODE ON\nSelected strategy: {strategy_label()}\nPRACTICE verified. Every order uses the same fixed stake; stakes never change after losses.\nSession limit: {MAX_TRADES_PER_AUTO_SESSION or 'none'} accepted trades. Max concurrent open trades: {MAX_CONCURRENT_TRADES}; one open trade per asset.\nEach START AUTO begins a fresh independent run; a confirmed P/L report is sent when AUTO ends.")
     elif command in ("/STOP", "STOP AUTO"):
         set_auto(False, "Stopped manually", persist=True)
         telegram_send("🔴 AUTO MODE OFF. Stop preference saved for future restarts. Pending signals were cleared." if not AUTO_STATE_PERSIST_ERROR else "🔴 AUTO MODE OFF for this run, but saving the stop preference failed: " + AUTO_STATE_PERSIST_ERROR)
@@ -1540,17 +1620,35 @@ def main():
     load_auto_mode()
     startup_auto_note = "AUTO will resume automatically after PRACTICE verification." if AUTO_START_REQUESTED else "AUTO is OFF; send START AUTO to enable PRACTICE execution."
     telegram_send(f"🚀 IQ OPTION SCANNER STARTING\nSelected strategy: {strategy_label()}\nPRACTICE-only scanner is connecting. {startup_auto_note}\nSend STOP AUTO at any time to stop trading persistently.\nChoose B, M, E, or F at any time; switching turns AUTO OFF.\nManual SCAN MARKET sends signals only and never places trades.\nMax open exposure: 3 trades total, 1 per pair. A broker-confirmed session P/L report is sent when AUTO ends.")
-    threading.Thread(target=telegram_listener, daemon=True, name="telegram-listener").start()
+    logging.info("SCANNER STARTING: strategy=%s order_execution=%s telegram_configured=%s iq_credentials_configured=%s",
+                 ACTIVE_STRATEGY, "DEMO-ORDERS-ENABLED" if AUTO_TRADING_ALLOWED else "DISABLED (scan/alert only)",
+                 bool(TELEGRAM_TOKEN and TELEGRAM_CHAT_ID), bool(IQ_EMAIL and IQ_PASSWORD))
+    if not (TELEGRAM_TOKEN and TELEGRAM_CHAT_ID):
+        logging.warning("Telegram token/chat ID missing: alerts and remote commands are disabled.")
+    listener = threading.Thread(target=telegram_listener, daemon=True, name="telegram-listener")
+    listener.start()
+    connect_failures = 0
+    consecutive_errors = 0
     while RUNNING:
         try:
+            if not listener.is_alive() and TELEGRAM_TOKEN:
+                logging.error("Telegram listener thread died; restarting it.")
+                listener = threading.Thread(target=telegram_listener, daemon=True, name="telegram-listener")
+                listener.start()
             if IQ is None and not ensure_connection():
+                connect_failures += 1
+                wait = reconnect_delay(connect_failures - 1, base=RECONNECT_SECONDS)
+                logging.error("BROKER RECONNECT FAILED (attempt %d); retrying in %ds.", connect_failures, wait)
                 if AUTO_MODE:
                     set_auto(False, "Connection lost", persist=False)
                     telegram_send("⚠️ AUTO MODE OFF: connection lost; reconnecting.")
                 heartbeat()
-                time.sleep(RECONNECT_SECONDS)
+                time.sleep(wait)
                 continue
-            if AUTO_START_REQUESTED and not AUTO_MODE:
+            if connect_failures:
+                logging.info("BROKER RECONNECTED after %d failed attempt(s).", connect_failures)
+                connect_failures = 0
+            if AUTO_START_REQUESTED and not AUTO_MODE and AUTO_TRADING_ALLOWED:
                 if practice_mode_verified():
                     if set_auto(True, "Restored saved AUTO preference after scanner restart", persist=False):
                         AUTO_SESSION_ACCEPTED = 0
@@ -1591,11 +1689,17 @@ def main():
                   and time.time() - LAST_SCAN_STARTED >= STRATEGY_SETTINGS[ACTIVE_STRATEGY]["scan_interval_seconds"]):
                 start_scan(manual=False)
             heartbeat()
+            consecutive_errors = 0
             time.sleep(0.5)
         except KeyboardInterrupt:
             break
         except Exception as exc:
-            logging.exception("Main loop error: %s", exc)
+            consecutive_errors += 1
+            logging.exception("MAIN LOOP ERROR #%d: %s", consecutive_errors, exc)
+            if consecutive_errors >= 20:
+                logging.critical("20 consecutive main-loop errors; exiting so the supervisor restarts a clean process.")
+                set_auto(False, "Repeated internal errors", persist=False)
+                raise SystemExit(1)
             time.sleep(2)
     set_auto(False, "Scanner stopped", persist=False)
     telegram_send("Scanner stopped. AUTO MODE OFF.")

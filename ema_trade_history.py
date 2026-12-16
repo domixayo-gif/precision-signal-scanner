@@ -12,7 +12,7 @@ FIELDS = (
     "order_id", "session_id", "strategy", "market_mode",
     "entry_time_utc", "entry_time_wat", "pair", "direction",
     "stake", "balance_before", "payout_percent", "expiry_minutes",
-    "recovery_attempt", "candle_time_utc", "entry_price",
+    "candle_time_utc", "entry_price",
     "ema20", "ema50", "rsi14", "adx14",
     "outcome", "net_profit", "balance_after", "result_time_utc",
 )
@@ -33,7 +33,7 @@ class EmaTradeHistory:
         self.lock = threading.RLock()
 
     def record_accepted(self, order_id, asset, direction, stake, payout,
-                        accepted_at, expiry_minutes, recovery_attempt,
+                        accepted_at, expiry_minutes,
                         metadata=None):
         metadata = metadata or {}
         timestamp = float(accepted_at)
@@ -61,7 +61,6 @@ class EmaTradeHistory:
             "balance_before": _number(metadata.get("balance_before"), 2),
             "payout_percent": "" if payout is None else _number(float(payout) * 100, 2),
             "expiry_minutes": int(expiry_minutes),
-            "recovery_attempt": int(recovery_attempt),
             "candle_time_utc": candle_utc,
             "entry_price": _number(metadata.get("price")),
             "ema20": _number(metadata.get("ema20")),

@@ -33,13 +33,15 @@ class SessionLedgerTests(unittest.TestCase):
         self.assertIn("NET BOT P/L: +$0.00", report)
         self.assertTrue(ledger.ready_to_report())
 
-    def test_non_ema_pending_results_are_flagged_unconfirmed_at_session_end(self):
+    def test_every_strategy_keeps_pending_results_until_confirmed(self):
         ledger = SessionLedger()
         ledger.start()
         ledger.record_accepted(12, 1, "B")
         ledger.end("Stopped manually")
-        self.assertEqual(len(ledger.pending), 0)
-        self.assertIn("Broker result not verified: 1", ledger.build_report())
+        self.assertEqual(len(ledger.pending), 1)
+        self.assertFalse(ledger.ready_to_report())
+        ledger.record_result(12, 0.8)
+        self.assertTrue(ledger.ready_to_report())
 
     def test_new_session_waits_until_previous_report_is_ready(self):
         ledger = SessionLedger()

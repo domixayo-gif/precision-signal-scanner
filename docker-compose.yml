@@ -1,0 +1,14 @@
+services:
+  scanner:
+    build: .
+    restart: unless-stopped        # restarts after crash, reboot, Docker restart
+    env_file: .env                 # never commit .env
+    volumes:
+      - scanner-logs:/app/logs
+    mem_limit: 512m
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+volumes:
+  scanner-logs:

@@ -59,6 +59,18 @@ class TradeExposureGuard:
         """Remove a trade once the broker has confirmed its closed result."""
         return self.open_trades.pop(str(order_id), None) is not None
 
+    def rename(self, old_key, new_key):
+        """Re-key a reserved (unknown-acceptance) trade once its real order ID is known."""
+        old_key, new_key = str(old_key), str(new_key)
+        trade = self.open_trades.pop(old_key, None)
+        if trade is None:
+            return False
+        if new_key in self.open_trades:
+            return True
+        trade.order_id = new_key
+        self.open_trades[new_key] = trade
+        return True
+
     def count(self, now):
         self.prune(now)
         return len(self.open_trades)
