@@ -11,6 +11,7 @@ from broker_results import get_binary_option_net_profit
 from order_tracking import parse_order_response, match_unrecorded_order
 from account_mode import load_account_config, mode_matches, LiveArming
 from risk_limits import DailyLossTracker
+from remote_state import GitHubFileStore
 from momentum_strategy import calculate_signal as calculate_momentum_signal
 from ema_strategy import calculate_signal as calculate_ema_signal
 from session_reporting import SessionLedger
@@ -42,7 +43,14 @@ AUTO_TRADING_ALLOWED = order_execution_enabled()
 ACCOUNT = load_account_config(os.environ)   # PRACTICE unless the owner fully authorizes REAL (see LIVE_TRADING.md)
 ACCOUNT_MODE, ACCOUNT_LABEL = ACCOUNT.mode, ACCOUNT.label
 STAKE, EXPIRY_MINUTES, CANDLE_SECONDS, LOOKBACK_CANDLES = ACCOUNT.stake, 2, 60, 60
-DAILY = DailyLossTracker(os.path.join(os.getenv("STATE_DIR", "state"), "daily_pnl.json"), ACCOUNT.daily_loss_limit)
+STATE_BRANCH = os.getenv("STATE_BRANCH", "bot-state")
+def _remote_store(path):
+    token, repo = os.getenv("GITHUB_TOKEN", ""), os.getenv("GITHUB_REPOSITORY", "")
+    return GitHubFileStore(token, repo, STATE_BRANCH, path) if token and repo else None
+# Daily P/L is also kept on the bot-state branch so the limit survives scanner restarts.
+DAILY = DailyLossTracker(os.path.join(os.getenv("STATE_DIR", "state"), "daily_pnl.json"),
+                         ACCOUNT.daily_loss_limit, store=_remote_store("daily_pnl.json"))
+STATUS_STORE = _remote_store("status.json")
 LIVE_ARMING = LiveArming()
 MIN_CLOSED_CANDLES = 28
 SCAN_INTERVAL_SECONDS, REQUEST_PAUSE_SECONDS, RECONNECT_SECONDS = 30, 0.12, 30
@@ -448,6 +456,16 @@ def get_asset_names():
             broker_name = raw_name.rsplit(".", 1)[-1].strip()
             asset_key = broker_name if is_otc else symbol
             candidates[asset_key] = broker_name
+            # The broker library's built-in pair table lacks many OTC pairs, so candle requests
+            # for them silently return nothing ("Asset X not found on consts"). Register the
+            # broker's own active ID so every discovered pair can be scanned.
+            try:
+                if isinstance(getattr(OP_code, "ACTIVES", None), dict) and asset_key not in OP_code.ACTIVES:
+                    OP_code.ACTIVES[asset_key] = int(active_id if active_id is not None
+                                                     else active.get("id", active.get("active_id")))
+                    counts["registered_ids"] = counts.get("registered_ids", 0) + 1
+            except (TypeError, ValueError):
+                pass
 
         supported = sorted(candidates)
         BROKER_ACTIVE_NAMES = dict(candidates)
@@ -484,6 +502,8 @@ def get_asset_names():
             counts["supported_fx"], counts["regular"], counts["otc"], len(supported)
         )
         logging.info("Asset discovery detail: %s", LAST_ASSET_DIAGNOSTIC)
+        if counts.get("registered_ids"):
+            logging.info("Registered %d broker active ID(s) missing from the library's pair table.", counts["registered_ids"])
         return supported
     except Exception as exc:
         logging.exception("Could not parse IQ Option binary/turbo active list: %s", exc)
@@ -701,6 +721,7 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
         LAST_REJECTIONS = dict(sorted(rejected.items(), key=lambda item: item[1], reverse=True)[:8])
         logging.info("Breakout/retest scan finished: scanned=%d/%d valid_retests=%d timeout=%s error=%s",
                      scanned, total, len(results), timed_out, error_text or "none")
+        logging.info("Top rejection reasons (B): %s", "; ".join(f"{k}: {v}" for k, v in list(LAST_REJECTIONS.items())[:4]) or "none")
         if manual and not results:
             top = sorted(rejected.items(), key=lambda item: item[1], reverse=True)[:3]
             reasons = "; ".join(f"{name}: {count}" for name, count in top) or "No valid closed candles returned."
@@ -878,6 +899,7 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
                 logging.exception("Could not write EMA scan audit CSV.")
         logging.info("%s scan finished: scanned=%d/%d candidates=%d timeout=%s error=%s",
                      strategy, scanned, total, len(results), timed_out, error_text or "none")
+        logging.info("Top rejection reasons (%s): %s", strategy, "; ".join(f"{k}: {v}" for k, v in list(LAST_REJECTIONS.items())[:4]) or "none")
         if manual and not results and strategy == ACTIVE_STRATEGY and generation == STRATEGY_GENERATION:
             top = sorted(rejected.items(), key=lambda item: item[1], reverse=True)[:3]
             reasons = "; ".join(f"{name}: {count}" for name, count in top) or "No valid closed candles returned."
@@ -921,7 +943,9 @@ def _handle_cap_and_target():
     """Stop AUTO (this run only) when a configured run limit has been reached."""
     with STATE_LOCK:
         cap_hit = MAX_TRADES_PER_AUTO_SESSION > 0 and AUTO_SESSION_ACCEPTED >= MAX_TRADES_PER_AUTO_SESSION
-        target_hit = RUN_PROFIT_TARGET > 0 and SESSION_LEDGER.net_profit >= RUN_PROFIT_TARGET
+        # Profit stop counts the whole UTC day, so a restart cannot re-arm it.
+        target_hit = RUN_PROFIT_TARGET > 0 and (SESSION_LEDGER.net_profit >= RUN_PROFIT_TARGET
+                                                or DAILY.net_today() >= RUN_PROFIT_TARGET)
     if AUTO_MODE and DAILY.blocked(0.0):
         set_auto(False, "Daily loss limit reached")
         telegram_send(f"🛑 AUTO OFF: daily loss limit {money(ACCOUNT.daily_loss_limit)} reached.")
@@ -1686,11 +1710,45 @@ def telegram_listener():
             time.sleep(5)
 
 
+def build_status():
+    """Secret-free snapshot of what the bot is doing (written to the bot-state branch)."""
+    return {
+        "updated_utc": utc_now().isoformat() if hasattr(utc_now(), "isoformat") else str(utc_now()),
+        "account": ACCOUNT_LABEL, "order_execution": bool(AUTO_TRADING_ALLOWED),
+        "strategy": ACTIVE_STRATEGY, "auto_mode": bool(AUTO_MODE), "auto_stop_reason": AUTO_STOP_REASON,
+        "stake": STAKE, "daily_loss_limit": ACCOUNT.daily_loss_limit, "run_profit_target": RUN_PROFIT_TARGET,
+        "max_trades_per_run": MAX_TRADES_PER_AUTO_SESSION,
+        "daily_net": DAILY.net_today(), "daily_state_error": DAILY.load_error,
+        "last_scan": {"scanned": LAST_SCAN_SCANNED, "total": LAST_SCAN_TOTAL, "candidates": LAST_SCAN_CANDIDATES,
+                      "timed_out": LAST_SCAN_TIMED_OUT, "error": LAST_SCAN_ERROR,
+                      "seconds_ago": int(time.time() - LAST_SCAN_FINISHED) if LAST_SCAN_FINISHED else None,
+                      "top_rejections": dict(list(LAST_REJECTIONS.items())[:5])},
+        "orders": {"attempts": ORDER_ATTEMPTS, "accepted": ORDER_ACCEPTED, "rejected": ORDER_REJECTED,
+                   "unknown": ORDER_UNKNOWN, "session_accepted": AUTO_SESSION_ACCEPTED,
+                   "open": TRADE_EXPOSURE.count(time.time())},
+        "session_pnl": SESSION_LEDGER.net_profit,
+        "session_wld": [SESSION_LEDGER.wins, SESSION_LEDGER.losses, SESSION_LEDGER.draws],
+        "last_order": LAST_ORDER_STATUS,
+    }
+
+
+def publish_status():
+    if STATUS_STORE is None:
+        return
+    def worker():
+        try:
+            STATUS_STORE.save(build_status())
+        except Exception as exc:
+            logging.warning("Could not publish status: %s", exc)
+    threading.Thread(target=worker, daemon=True, name="status-publisher").start()
+
+
 def heartbeat():
     global LAST_HEARTBEAT
     if time.time() - LAST_HEARTBEAT < HEARTBEAT_SECONDS:
         return
     LAST_HEARTBEAT = time.time()
+    publish_status()
     telegram_send(f"💓 SCANNER HEARTBEAT — {strategy_label()}\nAccount: {ACCOUNT_LABEL}\n"
                   f"Connection: {'OK' if practice_mode_verified() else 'NOT VERIFIED'}\n"
                   f"AUTO MODE: {'ON' if AUTO_MODE else 'OFF'}\n"
@@ -1706,6 +1764,8 @@ def main():
     load_auto_mode()
     startup_auto_note = "AUTO will resume automatically after PRACTICE verification." if AUTO_START_REQUESTED else "AUTO is OFF; send START AUTO to enable PRACTICE execution."
     telegram_send(f"🚀 IQ OPTION SCANNER STARTING\nSelected strategy: {strategy_label()}\nPRACTICE-only scanner is connecting. {startup_auto_note}\nSend STOP AUTO at any time to stop trading persistently.\nChoose B, M, E, or F at any time; switching turns AUTO OFF.\nManual SCAN MARKET sends signals only and never places trades.\nMax open exposure: 3 trades total, 1 per pair. A broker-confirmed session P/L report is sent when AUTO ends.")
+    if DAILY.load_error:
+        logging.error("DAILY STATE: %s. New orders are blocked until it can be read.", DAILY.load_error)
     for warning in ACCOUNT.warnings:
         logging.error("ACCOUNT CONFIG: %s", warning)
     logging.warning("ACCOUNT MODE: %s | stake=%s | daily_loss_limit=%s", ACCOUNT_LABEL, money(STAKE), ACCOUNT.daily_loss_limit or "off")
@@ -1737,7 +1797,8 @@ def main():
             if connect_failures:
                 logging.info("BROKER RECONNECTED after %d failed attempt(s).", connect_failures)
                 connect_failures = 0
-            if AUTO_START_REQUESTED and not AUTO_MODE and AUTO_TRADING_ALLOWED and ACCOUNT_MODE == "PRACTICE":
+            if (AUTO_START_REQUESTED and not AUTO_MODE and AUTO_TRADING_ALLOWED and ACCOUNT_MODE == "PRACTICE"
+                    and not DAILY.blocked(0.0) and not (RUN_PROFIT_TARGET > 0 and DAILY.net_today() >= RUN_PROFIT_TARGET)):
                 if practice_mode_verified():
                     if set_auto(True, "Restored saved AUTO preference after scanner restart", persist=False):
                         AUTO_SESSION_ACCEPTED = 0

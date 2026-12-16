@@ -41,10 +41,31 @@ class ScanCandleCountTests(unittest.TestCase):
             scanner.scan_indicator_market(True, False, strategy, scanner.STRATEGY_GENERATION)
         return " | ".join(scanner.LAST_REJECTIONS)
 
+    def scan_b(self):
+        scanner.ACTIVE_STRATEGY = "B"
+        with mock.patch.object(scanner, "fetch_candles", broker_like_candles), \
+             mock.patch.object(scanner, "get_asset_names", lambda: ["EURUSD", "GBPUSD"]), \
+             mock.patch.object(scanner, "ensure_connection", lambda: True), \
+             mock.patch.object(scanner, "REQUEST_PAUSE_SECONDS", 0):
+            scanner.IQ = object(); scanner.ASSET_CURSOR = 0; scanner.SCAN_IN_PROGRESS = True
+            scanner.scan_market(True, False, "B", scanner.STRATEGY_GENERATION)
+        return " | ".join(scanner.LAST_REJECTIONS)
+
     def test_strategy_e_is_not_starved_of_candles(self):
         reasons = self.scan("E")
         self.assertNotIn("insufficient closed 5-minute", reasons, reasons)
         self.assertNotIn("insufficient closed candles", reasons, reasons)
+
+    def test_strategy_b_has_the_candles_it_needs(self):
+        with mock.patch.object(scanner, "send_signal", lambda *a, **k: None):
+            reasons = self.scan_b()
+        self.assertNotIn("insufficient", reasons, reasons)
+        self.assertNotIn("5-minute trend data unavailable", reasons, reasons)
+
+    def test_strategy_m_has_the_candles_it_needs(self):
+        reasons = self.scan("M")
+        self.assertNotIn("insufficient", reasons.lower(), reasons)
+        self.assertNotIn("invalid", reasons.lower(), reasons)
 
     def test_strategy_f_reaches_the_real_ema_check(self):
         import fusion_strategy
@@ -61,3 +82,30 @@ class ScanCandleCountTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AssetIdRegistrationTests(unittest.TestCase):
+    def test_pairs_missing_from_library_table_get_their_broker_id(self):
+        init = {"result": {"turbo": {"actives": {
+            "99001": {"name": "front.EURTHB-OTC", "enabled": True},
+            "99002": {"name": "front.JPYTHB-OTC", "enabled": True, "is_suspended": True},
+        }}}}
+        client = types.SimpleNamespace(get_all_init=lambda: init)
+        table = scanner.OP_code.ACTIVES
+        table.pop("EURTHB-OTC", None); table.pop("JPYTHB-OTC", None)
+        self.addCleanup(lambda: [table.pop(k, None) for k in ("EURTHB-OTC", "JPYTHB-OTC")])
+        scanner.IQ = client
+        scanner.MARKET_MODE = "BOTH"
+        names = scanner.get_asset_names()
+        self.assertEqual(names, ["EURTHB-OTC"])
+        self.assertEqual(table["EURTHB-OTC"], 99001)          # candle requests can now resolve it
+        self.assertNotIn("JPYTHB-OTC", table)                 # suspended pairs are not touched
+
+    def test_existing_library_ids_are_never_overwritten(self):
+        table = scanner.OP_code.ACTIVES
+        table["EURUSD-OTC"] = 76
+        self.addCleanup(lambda: table.pop("EURUSD-OTC", None))
+        init = {"result": {"turbo": {"actives": {"5": {"name": "front.EURUSD-OTC", "enabled": True}}}}}
+        scanner.IQ = types.SimpleNamespace(get_all_init=lambda: init)
+        scanner.get_asset_names()
+        self.assertEqual(table["EURUSD-OTC"], 76)
