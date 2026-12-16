@@ -17,6 +17,9 @@ from ema_strategy import calculate_signal as calculate_ema_signal
 from session_reporting import SessionLedger
 from ema_trade_history import EmaTradeHistory
 from fusion_strategy import calculate_signal as calculate_fusion_signal
+from market_conditions import describe_conditions, confidence_score
+from expiry_policy import decide_expiry, load_evidence
+from signal_journal import SignalJournal
 import base64, json
 from runtime_safety import setup_logging, order_execution_enabled, reconnect_delay
 
@@ -51,6 +54,12 @@ def _remote_store(path):
 DAILY = DailyLossTracker(os.path.join(os.getenv("STATE_DIR", "state"), "daily_pnl.json"),
                          ACCOUNT.daily_loss_limit, store=_remote_store("daily_pnl.json"))
 STATUS_STORE = _remote_store("status.json")
+# Adaptive expiry: records every signal + shadow outcomes at 1/2/3/5/6 min. A non-default expiry is used
+# ONLY when the committed expiry_evidence.json proves it (see expiry_policy.py); otherwise each
+# strategy keeps its existing expiry. ADAPTIVE_EXPIRY=off ignores the evidence file (journal still records).
+ADAPTIVE_EXPIRY = os.getenv("ADAPTIVE_EXPIRY", "on").strip().lower() != "off"
+EXPIRY_EVIDENCE = load_evidence() if ADAPTIVE_EXPIRY else None
+JOURNAL = SignalJournal(os.path.join(os.getenv("STATE_DIR", "state"), "signal_journal.json"))
 LIVE_ARMING = LiveArming()
 MIN_CLOSED_CANDLES = 28
 SCAN_INTERVAL_SECONDS, REQUEST_PAUSE_SECONDS, RECONNECT_SECONDS = 30, 0.12, 30
@@ -155,6 +164,31 @@ def clear_pending_execution_queue():
     if cleared:
         logging.info("Cleared %d pending execution signal(s).", cleared)
     return cleared
+
+
+def annotate_signal(signal, strategy, closed, closed_5m, candles, timeframe):
+    """Describe market conditions, pick the expiry (evidence-gated) and journal the signal.
+
+    Returns False only when the committed evidence says this regime is confidently below break-even.
+    Any internal error keeps the strategy's existing expiry and lets the signal through unchanged.
+    """
+    try:
+        conditions = describe_conditions(closed, closed_5m)
+        decision = decide_expiry(strategy, conditions, EXPIRY_EVIDENCE)
+        confidence = confidence_score(conditions, str(signal.get("direction", "")))
+        entry_price = float(candles[-1]["close"])   # latest price seen in this scan
+        signal["journal_id"] = JOURNAL.record_signal(signal, conditions, decision, confidence, entry_price, timeframe)
+        signal["market_regime"], signal["expiry_reason"] = decision.regime, decision.reason
+        if decision.avoid:
+            logging.info("Signal skipped by evidence: %s %s regime=%s (%s)", strategy, signal.get("asset"), decision.regime, decision.reason)
+            return False
+        if int(decision.expiry) != int(signal.get("expiry_minutes", decision.expiry)):
+            logging.info("Adaptive expiry: %s %s %s -> %dm (%s)", strategy, signal.get("asset"), decision.regime,
+                         decision.expiry, decision.reason)
+        signal["expiry_minutes"] = int(decision.expiry)
+    except Exception:
+        logging.exception("Adaptive expiry annotation failed; using the strategy's existing expiry.")
+    return True
 
 
 def queue_auto_signal(signal, expected_generation=None):
@@ -631,6 +665,7 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
             now = int(time.time())
             closed = [c for c in candles
                       if int(c.get("from") or 0) + CANDLE_SECONDS <= now]
+            JOURNAL.observe(asset, closed)
             if len(closed) < MIN_CLOSED_CANDLES:
                 # Some IQ Option responses contain only a short candle history
                 # even when 60 bars were requested. Retry once with a wider
@@ -686,6 +721,8 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
                         age = time.time() - stamp
                         if age > MAX_SIGNAL_AGE_SECONDS or age < -5:
                             rejected["first retest signal stale"] = rejected.get("first retest signal stale", 0) + 1
+                        elif not annotate_signal(candidate, strategy, closed, closed_trend, candles, "1m+5m"):
+                            rejected["evidence: regime below break-even"] = rejected.get("evidence: regime below break-even", 0) + 1
                         elif manual:
                             candidate["entry_time"] = max(int(time.time()), stamp)
                             signal_key = f"{strategy}:{asset}"
@@ -809,6 +846,8 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
             now = int(time.time())
             closed = [c for c in candles
                       if int(c.get("from") or 0) + CANDLE_SECONDS <= now]
+            JOURNAL.observe(asset, closed)
+            closed_trend = []
             if strategy == "M":
                 signal, reason = calculate_momentum_signal(asset, closed, CANDLE_SECONDS)
             elif strategy == "E":
@@ -848,6 +887,8 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
                              strategy, asset, str(signal.get("direction", "")).upper(), age)
                 if age > MAX_SIGNAL_AGE_SECONDS or age < -5:
                     rejected["signal candle is stale"] = rejected.get("signal candle is stale", 0) + 1
+                elif not annotate_signal(signal, strategy, closed, closed_trend, candles, "1m" if strategy == "M" else "1m+5m"):
+                    rejected["evidence: regime below break-even"] = rejected.get("evidence: regime below break-even", 0) + 1
                 elif manual:
                     if MANUAL_SIGNAL_SENT_BY_ASSET.get(signal_key) != str(stamp):
                         results.append(signal)
@@ -968,6 +1009,7 @@ def _track_order_result(client, order_id, asset, direction, stake, expiry_minute
             timeout=expiry_minutes * 60 + RESULT_EXTRA_WAIT_SECONDS)
     except Exception as exc:
         DAILY.record_assumed_loss(stake)  # unknown result counts as a loss for the limit
+        JOURNAL.record_trade_result(order_id, "UNVERIFIED", None)
         with STATE_LOCK:
             SESSION_LEDGER.mark_unconfirmed(order_id)
             TRADE_EXPOSURE.complete(order_id)
@@ -983,6 +1025,7 @@ def _track_order_result(client, order_id, asset, direction, stake, expiry_minute
         return
     DAILY.record(net_profit)
     outcome = classify_profit(net_profit)
+    JOURNAL.record_trade_result(order_id, outcome, net_profit)
     try:
         balance_after = float(client.get_balance())
     except Exception:
@@ -1031,6 +1074,10 @@ def _register_accepted_order(client, order_id, asset, direction, stake, expiry_m
                     })
             except Exception:
                 logging.exception("Could not write accepted EMA trade to CSV history.")
+    try:
+        JOURNAL.mark_traded(signal.get("journal_id"), order_id, expiry_minutes, stake)
+    except Exception:
+        logging.exception("Could not link order to the signal journal.")
     LAST_ORDER_STATUS = f"ACCEPTED{' (late)' if late else ''}: {display_asset(asset)} {direction.upper()} — order {order_id}"
     logging.info("ORDER ACCEPTED%s order=%s asset=%s direction=%s stake=%s exposure=%d/%d",
                  " (late confirmation)" if late else "", order_id, asset, direction.upper(),
@@ -1729,6 +1776,8 @@ def build_status():
         "session_pnl": SESSION_LEDGER.net_profit,
         "session_wld": [SESSION_LEDGER.wins, SESSION_LEDGER.losses, SESSION_LEDGER.draws],
         "last_order": LAST_ORDER_STATUS,
+        "adaptive_expiry": {"evidence_loaded": bool(EXPIRY_EVIDENCE), "journal_signals": len(JOURNAL.rows),
+                            "journal_pending": len(JOURNAL.pending)},
     }
 
 
@@ -1743,12 +1792,43 @@ def publish_status():
     threading.Thread(target=worker, daemon=True, name="status-publisher").start()
 
 
+def publish_journal():
+    """Save the signal journal locally and (with a GitHub token) to per-day files on the bot-state branch."""
+    JOURNAL.expire_stale()
+    if not JOURNAL.dirty:
+        return
+    def worker():
+        try:
+            JOURNAL.save()
+            for offset in (0, 1):   # today's and yesterday's shard (late results can still arrive)
+                day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - offset * 86400))
+                store = _remote_store(f"journal/{day}.json")
+                snap = JOURNAL.snapshot(day)
+                if store is not None and snap["rows"]:
+                    store.save(snap)
+        except Exception as exc:
+            logging.warning("Could not save signal journal: %s", exc)
+    threading.Thread(target=worker, daemon=True, name="journal-publisher").start()
+
+
+def load_remote_journal():
+    def worker():
+        try:
+            store = _remote_store(f"journal/{time.strftime('%Y-%m-%d', time.gmtime())}.json")
+            if store is not None:
+                JOURNAL.merge_remote(store.load())
+        except Exception as exc:
+            logging.warning("Could not load the saved signal journal: %s", exc)
+    threading.Thread(target=worker, daemon=True, name="journal-loader").start()
+
+
 def heartbeat():
     global LAST_HEARTBEAT
     if time.time() - LAST_HEARTBEAT < HEARTBEAT_SECONDS:
         return
     LAST_HEARTBEAT = time.time()
     publish_status()
+    publish_journal()
     telegram_send(f"💓 SCANNER HEARTBEAT — {strategy_label()}\nAccount: {ACCOUNT_LABEL}\n"
                   f"Connection: {'OK' if practice_mode_verified() else 'NOT VERIFIED'}\n"
                   f"AUTO MODE: {'ON' if AUTO_MODE else 'OFF'}\n"
@@ -1762,6 +1842,7 @@ def main():
     global RUNNING, MANUAL_SCAN_REQUESTED, AUTO_SESSION_ACCEPTED
     load_active_strategy()
     load_auto_mode()
+    load_remote_journal()
     startup_auto_note = "AUTO will resume automatically after PRACTICE verification." if AUTO_START_REQUESTED else "AUTO is OFF; send START AUTO to enable PRACTICE execution."
     telegram_send(f"🚀 IQ OPTION SCANNER STARTING\nSelected strategy: {strategy_label()}\nPRACTICE-only scanner is connecting. {startup_auto_note}\nSend STOP AUTO at any time to stop trading persistently.\nChoose B, M, E, or F at any time; switching turns AUTO OFF.\nManual SCAN MARKET sends signals only and never places trades.\nMax open exposure: 3 trades total, 1 per pair. A broker-confirmed session P/L report is sent when AUTO ends.")
     if DAILY.load_error:
