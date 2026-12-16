@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 CONFIRM_PHRASE = "I-AUTHORIZE-REAL-MONEY-TRADING"
 DEFAULT_STAKE = 1.0
-DEFAULT_DAILY_LOSS_LIMIT = 10.0   # owner's initial limit; override with DAILY_LOSS_LIMIT (0 = off, PRACTICE only)
+DEFAULT_DAILY_LOSS_LIMIT = 20.0   # owner-set limit ($20, changed from $10); override with DAILY_LOSS_LIMIT (0 = off, PRACTICE only)
 
 
 @dataclass(frozen=True)
