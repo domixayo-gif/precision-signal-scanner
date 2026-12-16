@@ -41,10 +41,31 @@ class ScanCandleCountTests(unittest.TestCase):
             scanner.scan_indicator_market(True, False, strategy, scanner.STRATEGY_GENERATION)
         return " | ".join(scanner.LAST_REJECTIONS)
 
+    def scan_b(self):
+        scanner.ACTIVE_STRATEGY = "B"
+        with mock.patch.object(scanner, "fetch_candles", broker_like_candles), \
+             mock.patch.object(scanner, "get_asset_names", lambda: ["EURUSD", "GBPUSD"]), \
+             mock.patch.object(scanner, "ensure_connection", lambda: True), \
+             mock.patch.object(scanner, "REQUEST_PAUSE_SECONDS", 0):
+            scanner.IQ = object(); scanner.ASSET_CURSOR = 0; scanner.SCAN_IN_PROGRESS = True
+            scanner.scan_market(True, False, "B", scanner.STRATEGY_GENERATION)
+        return " | ".join(scanner.LAST_REJECTIONS)
+
     def test_strategy_e_is_not_starved_of_candles(self):
         reasons = self.scan("E")
         self.assertNotIn("insufficient closed 5-minute", reasons, reasons)
         self.assertNotIn("insufficient closed candles", reasons, reasons)
+
+    def test_strategy_b_has_the_candles_it_needs(self):
+        with mock.patch.object(scanner, "send_signal", lambda *a, **k: None):
+            reasons = self.scan_b()
+        self.assertNotIn("insufficient", reasons, reasons)
+        self.assertNotIn("5-minute trend data unavailable", reasons, reasons)
+
+    def test_strategy_m_has_the_candles_it_needs(self):
+        reasons = self.scan("M")
+        self.assertNotIn("insufficient", reasons.lower(), reasons)
+        self.assertNotIn("invalid", reasons.lower(), reasons)
 
     def test_strategy_f_reaches_the_real_ema_check(self):
         import fusion_strategy

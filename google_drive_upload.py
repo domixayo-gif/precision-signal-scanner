@@ -65,9 +65,12 @@ if __name__ == "__main__":
     if not endpoint or not token:
         print("Google Drive upload not configured yet; CSVs remain only in this runner.")
     else:
-        upload(
-            endpoint,
-            token,
-            os.environ.get("GITHUB_RUN_ID", "local"),
-            os.environ.get("GITHUB_REPOSITORY", "local"),
-        )
+        try:
+            upload(
+                endpoint,
+                token,
+                os.environ.get("GITHUB_RUN_ID", "local"),
+                os.environ.get("GITHUB_REPOSITORY", "local"),
+            )
+        except Exception as exc:  # an audit-upload failure must never fail the scanner job
+            print(f"Google Drive upload failed (non-fatal): {type(exc).__name__}")
