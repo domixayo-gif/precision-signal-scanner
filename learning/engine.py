@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 from backtest import load_candles_csv
 from learning import analysis, evaluation, experiments, family, hypotheses, report
+from learning import live as live_learning
 from learning.criteria import Criteria
 from learning.ledger import Ledger
 from learning.registry import Registry
@@ -178,6 +179,12 @@ def run_cycle(cfg):
             out["experiments"].append({"hypothesis": {k: h[k] for k in ("id", "param", "value", "rationale", "source")}, "version": vid, **{
                 k: res[k] for k in ("verdict", "failed_gates", "oos_delta_expectancy", "train_delta_expectancy", "overfit_warning", "gates", "luck_check_candidate_oos")}})
 
+    # ---- live strategies (B, M, F): controlled filter changes with forward test, promotion and automatic rollback ----
+    out["live"] = live_learning.run_live_cycle(cfg.state_dir, cfg.journal_paths, now=now)
+    for strat, res in out["live"].items():
+        for event in res.get("events", []):
+            out["changes"].append({"live_strategy": strat, **event})
+
     out["counts"] = store.counts()
     store.db.commit()
     store.export_jsonl(mirror)
@@ -186,7 +193,7 @@ def run_cycle(cfg):
     out["state"] = registry.state()
     out["ledger_head"] = ledger.head()
     out["invariants"] = INVARIANTS
-    text = report.render(out, ledger)
+    text = report.render(out, ledger) + report.render_live(out.get("live", {}))
     rdir = os.path.join(cfg.state_dir, "reports")
     os.makedirs(rdir, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))

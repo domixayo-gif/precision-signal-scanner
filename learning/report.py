@@ -43,7 +43,7 @@ def render(r, ledger):
     else:
         L += ["## Data", "", "No candle history found yet. Run `python fetch_history.py` (read-only) so research can start.", ""]
     if "live_E" in r:
-        L += ["## Live signal record (Strategy E, 5-minute shadow outcomes)", "", f"- {_sum_line(r['live_E']['summary'])}",
+        L += ["## Live signal record (retired z-score strategy, historical)", "", f"- {_sum_line(r['live_E']['summary'])}",
               f"- Status {r['live_E']['status']}; deterioration {r['live_E_deterioration']['status']}", ""]
     a = r.get("analysis") or {}
     if a.get("losing_buckets") or a.get("threshold_leads"):
@@ -67,6 +67,29 @@ def render(r, ledger):
         L.append("")
     for fw in r["forward"]:
         L.append(f"- Forward test `{fw['version']}`: {fw['verdict']} {fw.get('reason', '') or '; '.join(fw.get('reasons', []))}")
+    return "\n".join(L) + "\n"
+
+
+def render_live(live):
+    """Section for the live strategies (B, M, F): what the filters are, what was tested, what was promoted or rolled back."""
+    L = ["## Live strategies (B, M, F): learned filters", "",
+         "Filters can only REMOVE signals. Each change is one element, judged out-of-sample, forward-tested, and rolled back automatically if it deteriorates.", ""]
+    for strat, res in sorted(live.items()):
+        if res.get("aborted"):
+            L.append(f"- **{strat}**: ABORTED {res['aborted']}")
+            continue
+        b = res.get("baseline", {})
+        L.append(f"- **{strat}**: {res.get('signals', 0)} journalled signals; baseline `{b.get('id')}`; "
+                 + (_sum_line(b["summary"]) if b.get("summary") else ""))
+        if res.get("note"):
+            L.append(f"  - {res['note']}")
+        for ev in res.get("events", []):
+            L.append(f"  - EVENT: {ev}")
+        for e in res.get("experiments", []):
+            L.append(f"  - {e.get('hypothesis') or e.get('forward')}: {e['verdict']} (kept {e['n_kept']}, removed {e['n_removed']}, gain {e['delta']:+.3f}, p={e['p']})"
+                     + (f"; failed: {', '.join(e['failed'])}" if e.get("failed") else ""))
+        if res.get("monitor", {}).get("rollback"):
+            L.append(f"  - ROLLBACK: {'; '.join(res['monitor']['reasons'])}")
     return "\n".join(L) + "\n"
 
 

@@ -18,6 +18,7 @@ from fusion_strategy import calculate_signal as calculate_fusion_signal
 from market_conditions import describe_conditions, confidence_score
 from expiry_policy import decide_expiry, load_evidence
 from signal_journal import SignalJournal
+from learned_filters import LearnedFilters
 import base64, json
 from runtime_safety import setup_logging, order_execution_enabled, reconnect_delay
 
@@ -59,6 +60,8 @@ STATUS_STORE = _remote_store("status.json")
 ADAPTIVE_EXPIRY = os.getenv("ADAPTIVE_EXPIRY", "on").strip().lower() != "off"
 EXPIRY_EVIDENCE = load_evidence() if ADAPTIVE_EXPIRY else None
 JOURNAL = SignalJournal(os.path.join(os.getenv("STATE_DIR", "state"), "signal_journal.json"))
+# Filters promoted by the learning system (restrictive only; see learned_filters.py). Ignored when unavailable.
+LEARNED = LearnedFilters(store=_remote_store("learning/live/active_filters.json"))
 LIVE_ARMING = LiveArming()
 MIN_CLOSED_CANDLES = 28
 SCAN_INTERVAL_SECONDS, REQUEST_PAUSE_SECONDS, RECONNECT_SECONDS = 30, 0.12, 30
@@ -178,6 +181,12 @@ def annotate_signal(signal, strategy, closed, closed_5m, candles, timeframe):
         entry_price = float(candles[-1]["close"])   # latest price seen in this scan
         signal["journal_id"] = JOURNAL.record_signal(signal, conditions, decision, confidence, entry_price, timeframe)
         signal["market_regime"], signal["expiry_reason"] = decision.regime, decision.reason
+        blocked, why, version = LEARNED.check(strategy, signal.get("asset"), conditions.get("regime", ""),
+                                              time.gmtime(int(signal.get("candle_time") or time.time())).tm_hour, confidence)
+        if blocked:
+            JOURNAL.tag(signal["journal_id"], learned_filter=version, learned_filter_reason=why)
+            logging.info("Signal skipped by learned filter %s: %s %s (%s)", version, strategy, signal.get("asset"), why)
+            return False
         if decision.avoid:
             logging.info("Signal skipped by evidence: %s %s regime=%s (%s)", strategy, signal.get("asset"), decision.regime, decision.reason)
             return False
@@ -1783,6 +1792,7 @@ def load_remote_journal():
 
 def heartbeat():
     global LAST_HEARTBEAT
+    LEARNED.refresh_async_if_due()
     if time.time() - LAST_HEARTBEAT < HEARTBEAT_SECONDS:
         return
     LAST_HEARTBEAT = time.time()
