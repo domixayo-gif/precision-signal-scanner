@@ -16,6 +16,7 @@ from session_reporting import SessionLedger
 from ema_trade_history import EmaTradeHistory
 from fusion_strategy import calculate_signal as calculate_fusion_signal
 import base64, json
+from runtime_safety import setup_logging, order_execution_enabled, reconnect_delay
 
 def select_breakout_expiry(direction, trend_5m, trend_15m, strong_15m=False):
     """Choose 5/10/15m from closed higher-timeframe trend alignment.
@@ -34,7 +35,9 @@ def select_breakout_expiry(direction, trend_5m, trend_15m, strong_15m=False):
 
 # PURE BREAKOUT & RETEST — PRACTICE ONLY.
 BOT_NAME = "Breakout & Retest IQ Option Scanner"
-AUTO_TRADING_ALLOWED = True
+# Orders are placed ONLY when the environment variable ORDER_EXECUTION=demo is set.
+# Default (unset) = scan and alert only; no orders, even if AUTO was saved as ON.
+AUTO_TRADING_ALLOWED = order_execution_enabled()
 STAKE, EXPIRY_MINUTES, CANDLE_SECONDS, LOOKBACK_CANDLES = 1.0, 2, 60, 60
 MIN_CLOSED_CANDLES = 28
 SCAN_INTERVAL_SECONDS, REQUEST_PAUSE_SECONDS, RECONNECT_SECONDS = 30, 0.12, 30
@@ -59,7 +62,7 @@ GITHUB_REF_NAME = os.getenv("GITHUB_REF_NAME", "main")
 FIVE_MINUTE_TREND_FILTER_ENABLED = True
 IQ_EMAIL, IQ_PASSWORD = os.getenv("IQ_EMAIL", ""), os.getenv("IQ_PASSWORD", "")
 TELEGRAM_TOKEN, TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_TOKEN", ""), os.getenv("TELEGRAM_CHAT_ID", "")
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+setup_logging()  # redacted console + optional rotating file log (LOG_DIR); crash hooks
 try:
     IQ_Option._IQ_Option__get_digital_open = lambda self: None
 except Exception:
@@ -203,6 +206,7 @@ def send_session_report_if_ready():
 def connect_iq(timeout=40):
     """Connect without allowing a stalled IQ Option handshake to freeze the scanner loop."""
     global IQ
+    logging.info("BROKER CONNECTING (PRACTICE account).")
     if not IQ_EMAIL or not IQ_PASSWORD:
         raise RuntimeError("Missing IQ_EMAIL or IQ_PASSWORD secret.")
 
@@ -809,6 +813,8 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
                 stamp = int(signal["candle_time"])
                 age = time.time() - stamp
                 signal_key = f"{strategy}:{asset}"
+                logging.info("SIGNAL FOUND: strategy=%s asset=%s direction=%s candle_age=%.0fs (order placed only if AUTO and ORDER_EXECUTION=demo)",
+                             strategy, asset, str(signal.get("direction", "")).upper(), age)
                 if age > MAX_SIGNAL_AGE_SECONDS or age < -5:
                     rejected["signal candle is stale"] = rejected.get("signal candle is stale", 0) + 1
                 elif manual:
@@ -1430,7 +1436,8 @@ def process_telegram_update(update):
     if not message:
         return
     chat_id = str(message.get("chat", {}).get("id", ""))
-    if TELEGRAM_CHAT_ID and chat_id != str(TELEGRAM_CHAT_ID):
+    # Fail closed: with no configured chat ID, nobody may command the bot.
+    if not TELEGRAM_CHAT_ID or chat_id != str(TELEGRAM_CHAT_ID):
         return
     raw = (message.get("text") or update.get("callback_query", {}).get("data") or "").strip()
     if not raw:
@@ -1540,17 +1547,35 @@ def main():
     load_auto_mode()
     startup_auto_note = "AUTO will resume automatically after PRACTICE verification." if AUTO_START_REQUESTED else "AUTO is OFF; send START AUTO to enable PRACTICE execution."
     telegram_send(f"🚀 IQ OPTION SCANNER STARTING\nSelected strategy: {strategy_label()}\nPRACTICE-only scanner is connecting. {startup_auto_note}\nSend STOP AUTO at any time to stop trading persistently.\nChoose B, M, E, or F at any time; switching turns AUTO OFF.\nManual SCAN MARKET sends signals only and never places trades.\nMax open exposure: 3 trades total, 1 per pair. A broker-confirmed session P/L report is sent when AUTO ends.")
-    threading.Thread(target=telegram_listener, daemon=True, name="telegram-listener").start()
+    logging.info("SCANNER STARTING: strategy=%s order_execution=%s telegram_configured=%s iq_credentials_configured=%s",
+                 ACTIVE_STRATEGY, "DEMO-ORDERS-ENABLED" if AUTO_TRADING_ALLOWED else "DISABLED (scan/alert only)",
+                 bool(TELEGRAM_TOKEN and TELEGRAM_CHAT_ID), bool(IQ_EMAIL and IQ_PASSWORD))
+    if not (TELEGRAM_TOKEN and TELEGRAM_CHAT_ID):
+        logging.warning("Telegram token/chat ID missing: alerts and remote commands are disabled.")
+    listener = threading.Thread(target=telegram_listener, daemon=True, name="telegram-listener")
+    listener.start()
+    connect_failures = 0
+    consecutive_errors = 0
     while RUNNING:
         try:
+            if not listener.is_alive() and TELEGRAM_TOKEN:
+                logging.error("Telegram listener thread died; restarting it.")
+                listener = threading.Thread(target=telegram_listener, daemon=True, name="telegram-listener")
+                listener.start()
             if IQ is None and not ensure_connection():
+                connect_failures += 1
+                wait = reconnect_delay(connect_failures - 1, base=RECONNECT_SECONDS)
+                logging.error("BROKER RECONNECT FAILED (attempt %d); retrying in %ds.", connect_failures, wait)
                 if AUTO_MODE:
                     set_auto(False, "Connection lost", persist=False)
                     telegram_send("⚠️ AUTO MODE OFF: connection lost; reconnecting.")
                 heartbeat()
-                time.sleep(RECONNECT_SECONDS)
+                time.sleep(wait)
                 continue
-            if AUTO_START_REQUESTED and not AUTO_MODE:
+            if connect_failures:
+                logging.info("BROKER RECONNECTED after %d failed attempt(s).", connect_failures)
+                connect_failures = 0
+            if AUTO_START_REQUESTED and not AUTO_MODE and AUTO_TRADING_ALLOWED:
                 if practice_mode_verified():
                     if set_auto(True, "Restored saved AUTO preference after scanner restart", persist=False):
                         AUTO_SESSION_ACCEPTED = 0
@@ -1591,11 +1616,17 @@ def main():
                   and time.time() - LAST_SCAN_STARTED >= STRATEGY_SETTINGS[ACTIVE_STRATEGY]["scan_interval_seconds"]):
                 start_scan(manual=False)
             heartbeat()
+            consecutive_errors = 0
             time.sleep(0.5)
         except KeyboardInterrupt:
             break
         except Exception as exc:
-            logging.exception("Main loop error: %s", exc)
+            consecutive_errors += 1
+            logging.exception("MAIN LOOP ERROR #%d: %s", consecutive_errors, exc)
+            if consecutive_errors >= 20:
+                logging.critical("20 consecutive main-loop errors; exiting so the supervisor restarts a clean process.")
+                set_auto(False, "Repeated internal errors", persist=False)
+                raise SystemExit(1)
             time.sleep(2)
     set_auto(False, "Scanner stopped", persist=False)
     telegram_send("Scanner stopped. AUTO MODE OFF.")

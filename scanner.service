@@ -1,0 +1,21 @@
+# systemd alternative to Docker. Install: sudo cp scanner.service /etc/systemd/system/
+# Adjust User/WorkingDirectory/EnvironmentFile, then:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now scanner
+[Unit]
+Description=Precision Signal Scanner
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=scanner
+WorkingDirectory=/opt/precision-signal-scanner
+EnvironmentFile=/opt/precision-signal-scanner/.env
+Environment=LOG_DIR=/var/log/precision-scanner
+ExecStart=/usr/bin/python3 /opt/precision-signal-scanner/supervisor.py
+Restart=always
+RestartSec=10
+MemoryMax=512M
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
