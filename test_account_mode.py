@@ -11,6 +11,12 @@ class ConfigTests(unittest.TestCase):
     def test_default_is_practice(self):
         cfg = load_account_config({})
         self.assertEqual((cfg.mode, cfg.stake, cfg.is_real), ("PRACTICE", 1.0, False))
+        self.assertEqual(cfg.daily_loss_limit, 10.0)   # owner's initial $10 daily loss limit
+
+    def test_default_daily_limit_does_not_authorize_real(self):
+        env = {k: v for k, v in FULL_REAL.items() if k != "DAILY_LOSS_LIMIT"}
+        self.assertFalse(load_account_config(env).is_real)
+        self.assertEqual(load_account_config({"DAILY_LOSS_LIMIT": "0"}).daily_loss_limit, 0.0)
 
     def test_real_needs_every_authorization(self):
         self.assertTrue(load_account_config(FULL_REAL).is_real)

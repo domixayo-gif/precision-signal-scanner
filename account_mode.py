@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 CONFIRM_PHRASE = "I-AUTHORIZE-REAL-MONEY-TRADING"
 DEFAULT_STAKE = 1.0
+DEFAULT_DAILY_LOSS_LIMIT = 10.0   # owner's initial limit; override with DAILY_LOSS_LIMIT (0 = off, PRACTICE only)
 
 
 @dataclass(frozen=True)
@@ -50,13 +51,17 @@ def load_account_config(env):
             warnings.append("ORDER_STAKE is invalid; using the default stake.")
         else:
             stake = parsed
-    daily_limit = 0.0
-    if str(env.get("DAILY_LOSS_LIMIT", "")).strip():
-        parsed = _positive_float(env.get("DAILY_LOSS_LIMIT"))
+    daily_limit = DEFAULT_DAILY_LOSS_LIMIT
+    explicit_daily = False
+    raw_daily = str(env.get("DAILY_LOSS_LIMIT", "")).strip()
+    if raw_daily in ("0", "0.0"):
+        daily_limit = 0.0
+    elif raw_daily:
+        parsed = _positive_float(raw_daily)
         if parsed is None:
             warnings.append("DAILY_LOSS_LIMIT is invalid and was ignored.")
         else:
-            daily_limit = parsed
+            daily_limit, explicit_daily = parsed, True
     max_stake = _positive_float(env.get("LIVE_MAX_STAKE")) or 0.0
 
     requested = str(env.get("ACCOUNT_MODE", "PRACTICE")).strip().upper() or "PRACTICE"
@@ -75,8 +80,8 @@ def load_account_config(env):
         missing.append("LIVE_MAX_STAKE must be set to a positive amount")
     elif stake > max_stake:
         missing.append("ORDER_STAKE exceeds LIVE_MAX_STAKE")
-    if daily_limit <= 0:
-        missing.append("DAILY_LOSS_LIMIT must be set to a positive amount")
+    if not explicit_daily or daily_limit <= 0:
+        missing.append("DAILY_LOSS_LIMIT must be set explicitly to a positive amount")
     if missing:
         warnings.append("REAL mode requested but NOT enabled (staying on PRACTICE): " + "; ".join(missing) + ".")
         return AccountConfig("PRACTICE", stake, max_stake, daily_limit, tuple(warnings))
