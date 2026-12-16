@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 ema_trade_history.csv
 ema_scan_audit.csv
+state/

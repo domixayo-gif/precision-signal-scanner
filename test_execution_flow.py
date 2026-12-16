@@ -1,5 +1,5 @@
 """Fake-broker tests of scanner.execute_signal. No network, no real broker, no money."""
-import sys, time, types, unittest
+import os, sys, tempfile, time, types, unittest
 from unittest import mock
 
 try:
@@ -10,6 +10,7 @@ except ImportError:  # CI installs it; stub for offline runs
     const.ACTIVES = {}
     sys.modules.update({"iqoptionapi": pkg, "iqoptionapi.stable_api": sa, "iqoptionapi.constants": const})
 
+os.environ.setdefault("STATE_DIR", tempfile.mkdtemp())
 import scanner
 from execution_guard import TradeExposureGuard
 from session_reporting import SessionLedger
@@ -37,6 +38,8 @@ def signal(asset="EURUSD"):
 
 
 class ExecutionFlowTests(unittest.TestCase):
+    _real_practice_mode_verified = staticmethod(scanner.practice_mode_verified)
+
     def setUp(self):
         self.sent = []
         patches = [
@@ -154,6 +157,27 @@ class ExecutionFlowTests(unittest.TestCase):
         with mock.patch.object(scanner, "practice_mode_verified", lambda *a, **k: False):
             self.assertFalse(scanner.execute_signal(signal("EURUSD")))
         self.assertEqual(client.calls, [])
+
+    def test_daily_loss_limit_blocks_orders(self):
+        import tempfile, os
+        from risk_limits import DailyLossTracker
+        d = tempfile.mkdtemp()
+        tracker = DailyLossTracker(os.path.join(d, "x.json"), 3)
+        tracker.record(-3)
+        with mock.patch.object(scanner, "DAILY", tracker):
+            client = FakeClient(); scanner.IQ = client
+            self.assertFalse(scanner.execute_signal(signal("EURUSD")))
+        self.assertEqual(client.calls, [])
+
+    def test_real_mode_with_wrong_broker_account_places_nothing(self):
+        # Scanner expects REAL but the broker reports PRACTICE: the real mode check must refuse.
+        client = FakeClient(); scanner.IQ = client
+        client.check_connect = lambda: True
+        client.get_balance_mode = lambda: "PRACTICE"
+        patches = [mock.patch.object(scanner, "ACCOUNT_MODE", "REAL")]
+        for p in patches: p.start(); self.addCleanup(p.stop)
+        scanner.practice_mode_verified = self._real_practice_mode_verified
+        self.assertFalse(scanner.practice_mode_verified())
 
     def test_same_candle_is_never_sent_twice(self):
         client = FakeClient(reply=(True, 11)); scanner.IQ = client

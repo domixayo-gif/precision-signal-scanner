@@ -4,7 +4,7 @@
 
 ## Safety defaults
 - DEMO (PRACTICE) order execution is ON by default once AUTO is started. `ORDER_EXECUTION=off` turns
-  all order placement off. Real-money trading is not supported: the PRACTICE account is verified before every order.
+  all order placement off. Real-money trading is possible only when the owner authorizes it (see `LIVE_TRADING.md`); the default is PRACTICE and the account mode is verified before every order.
 - Every order uses the same fixed stake (`STAKE` in `scanner.py`). There is no martingale, grid or recovery staking.
 - An order request that gets no answer within 12 s is NOT forgotten: the pair stays reserved, a late reply is
   tracked, and otherwise the broker history is checked after expiry. If nothing matches it is reported as
