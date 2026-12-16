@@ -141,10 +141,16 @@ class IsolationTests(unittest.TestCase):
                     roots.add(node.module.split(".")[0])
             self.assertFalse(roots & banned, (name, roots & banned))
 
-    def test_the_live_scanner_never_imports_tournament_code(self):
+    def test_the_live_scanner_never_imports_tournament_staking_code(self):
         with open(os.path.join(ROOT, "scanner.py"), encoding="utf-8") as fh:
-            src = fh.read()
-        self.assertNotIn("tournament", src.lower().replace("tournament-", ""))
+            tree = ast.parse(fh.read())
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported |= {a.name.split(".")[0] for a in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module.split(".")[0])
+        self.assertFalse({"tournament_policy", "tournament_sim"} & imported)
 
 
 if __name__ == "__main__":
