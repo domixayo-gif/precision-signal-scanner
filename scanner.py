@@ -13,9 +13,8 @@ from account_mode import load_account_config, mode_matches, LiveArming
 from risk_limits import DailyLossTracker
 from remote_state import GitHubFileStore
 from momentum_strategy import calculate_signal as calculate_momentum_signal
-from ema_strategy import calculate_signal as calculate_ema_signal
+from zscore_strategy import calculate_signal as calculate_zscore_signal
 from session_reporting import SessionLedger
-from ema_trade_history import EmaTradeHistory
 from fusion_strategy import calculate_signal as calculate_fusion_signal
 from market_conditions import describe_conditions, confidence_score
 from expiry_policy import decide_expiry, load_evidence
@@ -79,7 +78,10 @@ FIVE_MIN_FETCH_COUNT = 100
 STRATEGY_SETTINGS = {
     "B": {"name": "Breakout & Retest", "expiry_minutes": 2, "scan_interval_seconds": 30, "lookback": 60},
     "M": {"name": "Momentum 10", "expiry_minutes": 1, "scan_interval_seconds": 60, "lookback": 50},
-    "E": {"name": "EMA Precision Pullback — EMA20/50 + ADX/DI + CHOP25/ATR + 5m trend", "expiry_minutes": 2, "scan_interval_seconds": 30, "lookback": 300},
+    # E = tournament z-score reversion. SIGNAL-ONLY: scans, journals and alerts, but never places an order
+    # (it is unvalidated and its staking belongs to a separate tournament mode that is not connected).
+    "E": {"name": "Tournament Z-Score Reversion (signal-only, unvalidated)", "expiry_minutes": 5, "scan_interval_seconds": 30,
+          "lookback": 60, "signal_only": True},
     "F": {"name": "Precision Fusion X — Strict Confluence", "expiry_minutes": 2, "scan_interval_seconds": 30, "lookback": 300},
 }
 ACTIVE_STRATEGY = "E"
@@ -127,7 +129,6 @@ AUTO_STOP_REASON = "Not stopped in this run"
 AUTO_START_REQUESTED = False
 AUTO_STATE_PERSIST_ERROR = ""
 SESSION_LEDGER = SessionLedger()
-EMA_TRADE_HISTORY = EmaTradeHistory()
 SESSION_REPORT_LOCK = threading.Lock()
 LAST_ORDER_STATUS = "No order attempt yet"
 ORDER_UNKNOWN = CONSECUTIVE_ORDER_TIMEOUTS = UNKNOWN_ORDER_COUNTER = 0
@@ -219,7 +220,7 @@ def telegram_send(message, keyboard=True):
     if keyboard:
         payload["reply_markup"] = {"keyboard": [
             [{"text":"B — BREAKOUT"},{"text":"M — MOMENTUM"}],
-            [{"text":"E — EMA"},{"text":"F — FUSION"}],
+            [{"text":"E — Z-SCORE (signal only)"},{"text":"F — FUSION"}],
             [{"text":"START AUTO"}],
             [{"text":"STOP AUTO"},{"text":"SCAN MARKET"}],
             [{"text":"STATUS"}],
@@ -786,11 +787,9 @@ def send_indicator_signal(signal, manual=False):
                   f"5-minute trend: {signal.get('trend_5m', 'unknown')} | ALMA: {signal.get('alma_direction', 'unknown')}\n"
                   f"CHOP25: {signal.get('choppiness', 'unknown')} | ADX14: {signal.get('adx14', 0):.2f} | RSI14: {signal.get('rsi14', 0):.2f}")
     else:
-        detail = (f"EMA20: {signal.get('ema20', 0):.6f} | EMA50: {signal.get('ema50', 0):.6f}\n"
-                  f"ADX14: {signal.get('adx14', 0):.2f} | +DI/-DI: {signal.get('plus_di14', 0):.2f}/{signal.get('minus_di14', 0):.2f}\n"
-                  f"RSI14: {signal.get('rsi14', 0):.2f} | CHOP25: {signal.get('chop25', 0):.2f}\n"
-                  f"ATR14: {signal.get('atr14', 0):.6f} | Extension: {signal.get('extension_atr', 0):.2f} ATR\n"
-                  f"5-minute trend: {signal.get('trend_5m', 'unknown').upper()}")
+        detail = (f"Z-score ({signal.get('lookback', 15)} candles): {signal.get('zscore', 0):+.2f} (threshold ±{signal.get('threshold', 3.0)})\n"
+                  f"Price: {signal.get('price', 0):.6f} | Mean: {signal.get('mean', 0):.6f}\n"
+                  f"SIGNAL ONLY — no order is placed for this strategy (unvalidated).")
     telegram_send(
         f"📣 {strategy} — {name} SIGNAL\n{display_asset(signal.get('asset'))} — {direction}\n"
         f"Entry: closed 1-minute candle ({lagos_time(stamp)})\n{detail}\n"
@@ -851,17 +850,7 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
             if strategy == "M":
                 signal, reason = calculate_momentum_signal(asset, closed, CANDLE_SECONDS)
             elif strategy == "E":
-                # EMA Precision requires 260 closed 1-minute candles plus
-                # 80 closed 5-minute candles for higher-timeframe alignment.
-                trend_candles = fetch_candles(asset, timeframe=300, count=FIVE_MIN_FETCH_COUNT)
-                if trend_candles is None:
-                    signal, reason = None, "5-minute EMA trend candle request timed out"
-                else:
-                    closed_trend = [c for c in trend_candles
-                                    if int(c.get("from") or 0) + 300 <= now]
-                    signal, reason = calculate_ema_signal(
-                        asset, closed, CANDLE_SECONDS, closed_trend
-                    )
+                signal, reason = calculate_zscore_signal(asset, closed, CANDLE_SECONDS)
             else:
                 trend_candles = fetch_candles(asset, timeframe=300, count=FIVE_MIN_FETCH_COUNT)
                 if trend_candles is None:
@@ -900,7 +889,7 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
                 elif LAST_SIGNAL_BY_ASSET.get(signal_key) != str(stamp):
                     results.append(signal)
                     if (auto_eligible and AUTO_MODE and strategy == ACTIVE_STRATEGY
-                            and generation == STRATEGY_GENERATION):
+                            and generation == STRATEGY_GENERATION and not settings.get("signal_only")):
                         queue_auto_signal(signal, auto_generation)
                         logging.info("%s signal queued for immediate PRACTICE execution: %s %s",
                                      strategy, asset, signal["direction"].upper())
@@ -921,23 +910,6 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
         LAST_SCAN_SCANNED, LAST_SCAN_TOTAL = scanned, total
         LAST_SCAN_TIMED_OUT, LAST_SCAN_ERROR = timed_out, error_text
         LAST_REJECTIONS = dict(sorted(rejected.items(), key=lambda item: item[1], reverse=True)[:8])
-        if strategy == "E":
-            try:
-                EMA_TRADE_HISTORY.record_scan_summary(
-                    assets_available=total,
-                    assets_attempted=attempted,
-                    assets_scanned=scanned,
-                    valid_candidates=len(results),
-                    rejections=rejected,
-                    auto_mode=AUTO_MODE,
-                    manual_scan=manual,
-                    session_id=f"{os.getenv('GITHUB_RUN_ID', 'local')}-{auto_generation if auto_generation is not None else AUTO_SESSION_GENERATION}",
-                    market_mode=MARKET_MODE,
-                    timed_out=timed_out,
-                    error=error_text,
-                )
-            except Exception:
-                logging.exception("Could not write EMA scan audit CSV.")
         logging.info("%s scan finished: scanned=%d/%d candidates=%d timeout=%s error=%s",
                      strategy, scanned, total, len(results), timed_out, error_text or "none")
         logging.info("Top rejection reasons (%s): %s", strategy, "; ".join(f"{k}: {v}" for k, v in list(LAST_REJECTIONS.items())[:4]) or "none")
@@ -1013,11 +985,6 @@ def _track_order_result(client, order_id, asset, direction, stake, expiry_minute
         with STATE_LOCK:
             SESSION_LEDGER.mark_unconfirmed(order_id)
             TRADE_EXPOSURE.complete(order_id)
-        if strategy == "E":
-            try:
-                EMA_TRADE_HISTORY.record_result(order_id, "UNVERIFIED")
-            except Exception:
-                logging.exception("Could not mark EMA CSV history row unverified.")
         LAST_ORDER_STATUS = f"RESULT UNVERIFIED: order {order_id}"
         logging.error("RESULT UNVERIFIED for order %s: %s", order_id, exc)
         telegram_send(f"⚠️ RESULT NOT VERIFIED\nOrder {order_id} ({display_asset(asset)} {direction.upper()}).\nIt is excluded from P/L. Reason: {str(exc)[:180]}")
@@ -1032,11 +999,6 @@ def _track_order_result(client, order_id, asset, direction, stake, expiry_minute
         balance_after = None
     with STATE_LOCK:
         SESSION_LEDGER.record_result(order_id, net_profit)
-        if strategy == "E":
-            try:
-                EMA_TRADE_HISTORY.record_result(order_id, outcome, net_profit, balance_after=balance_after)
-            except Exception:
-                logging.exception("Could not update EMA CSV history with broker result.")
         TRADE_EXPOSURE.complete(order_id)
     LAST_ORDER_STATUS = f"RESULT CONFIRMED: {outcome} on order {order_id} (net {money(net_profit)})"
     logging.info("RESULT CONFIRMED order=%s asset=%s outcome=%s net=%s", order_id, asset, outcome, money(net_profit))
@@ -1060,20 +1022,6 @@ def _register_accepted_order(client, order_id, asset, direction, stake, expiry_m
         else:
             TRADE_EXPOSURE.register(order_id, asset, direction, accepted_at,
                                     expiry_seconds=expiry_minutes * 60)
-        if strategy == "E":
-            try:
-                EMA_TRADE_HISTORY.record_accepted(
-                    order_id, asset, direction, stake, None, accepted_at, expiry_minutes,
-                    {
-                        "session_id": f"{os.getenv('GITHUB_RUN_ID', 'local')}-{auto_generation}",
-                        "strategy": strategy, "market_mode": MARKET_MODE,
-                        "balance_before": available_balance, "candle_time": candle_time,
-                        "price": signal.get("price"), "ema20": signal.get("ema20"),
-                        "ema50": signal.get("ema50"), "rsi14": signal.get("rsi14"),
-                        "adx14": signal.get("adx14"),
-                    })
-            except Exception:
-                logging.exception("Could not write accepted EMA trade to CSV history.")
     try:
         JOURNAL.mark_traded(signal.get("journal_id"), order_id, expiry_minutes, stake)
     except Exception:
@@ -1186,6 +1134,9 @@ def execute_signal(signal):
     if not AUTO_TRADING_ALLOWED or not AUTO_MODE:
         return False
     strategy = str(signal.get("strategy", "B")).upper()
+    if STRATEGY_SETTINGS.get(strategy, {}).get("signal_only") or signal.get("signal_only"):
+        logging.info("Strategy %s is signal-only: no order is placed.", strategy)
+        return False
     generation = int(signal.get("generation", STRATEGY_GENERATION))
     auto_generation = int(signal.get("_auto_generation", AUTO_SESSION_GENERATION))
     if auto_generation != AUTO_SESSION_GENERATION:
@@ -1598,7 +1549,7 @@ def parse_strategy_command(command):
         "M": "M", "/M": "M", "STRATEGY M": "M", "/STRATEGY M": "M",
         "M - MOMENTUM": "M", "MOMENTUM": "M", "MOMENTUM 10": "M",
         "E": "E", "/E": "E", "STRATEGY E": "E", "/STRATEGY E": "E",
-        "E - EMA": "E", "EMA": "E", "EMA STRATEGY": "E",
+        "E - ZSCORE": "E", "E — Z-SCORE": "E", "ZSCORE": "E", "Z-SCORE": "E", "E - EMA": "E",
         "F": "F", "/F": "F", "STRATEGY F": "F", "/STRATEGY F": "F",
         "F - FUSION": "F", "FUSION": "F", "PRECISION FUSION X": "F",
     }
@@ -1661,7 +1612,9 @@ def process_telegram_update(update):
         select_strategy(selected)
         return
     if command in ("/START", "START AUTO"):
-        if not AUTO_TRADING_ALLOWED:
+        if STRATEGY_SETTINGS.get(ACTIVE_STRATEGY, {}).get("signal_only"):
+            telegram_send(f"AUTO refused: {strategy_label()} is signal-only and never places orders. Choose B, M or F to trade on PRACTICE.")
+        elif not AUTO_TRADING_ALLOWED:
             telegram_send("AUTO is disabled in this scanner.")
         elif not ensure_connection():
             set_auto(False, "Connection or PRACTICE verification failed")
@@ -1714,7 +1667,7 @@ def process_telegram_update(update):
     elif command in ("STATUS", "/STATUS"):
         telegram_send(status_message())
     elif command in ("/HELP", "HELP"):
-        telegram_send("Strategy buttons: B — Breakout & Retest; M — Momentum 10; E — EMA 20/50 + ADX 14 + RSI 14; F — Precision Fusion X strict confluence\nSTART AUTO — enable PRACTICE trades for the selected strategy\nSTOP AUTO — stop new orders\nSCAN MARKET — report-only scan\nREGULAR PAIRS / OTC PAIRS / BOTH MARKETS — choose market\nSTATUS — scanner status\nSwitching strategy always turns AUTO OFF. One strategy can trade at a time. A broker-confirmed session P/L report is sent when AUTO ends.")
+        telegram_send("Strategy buttons: B — Breakout & Retest; M — Momentum 10; E — Tournament Z-Score (signal only, never trades); F — Precision Fusion X strict confluence\nSTART AUTO — enable PRACTICE trades for the selected strategy\nSTOP AUTO — stop new orders\nSCAN MARKET — report-only scan\nREGULAR PAIRS / OTC PAIRS / BOTH MARKETS — choose market\nSTATUS — scanner status\nSwitching strategy always turns AUTO OFF. One strategy can trade at a time. A broker-confirmed session P/L report is sent when AUTO ends.")
     else:
         telegram_send("Unknown command. Use B, M, E, F, START AUTO, STOP AUTO, SCAN MARKET, REGULAR PAIRS, OTC PAIRS, BOTH MARKETS, STATUS, or /HELP.")
 
