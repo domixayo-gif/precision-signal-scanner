@@ -9,7 +9,6 @@ import threading
 import time
 
 
-_RESULT_LOOKUP_LOCK = threading.Lock()
 
 
 def extract_net_profit(closed_options, order_id):
@@ -89,9 +88,8 @@ def get_binary_option_net_profit(client, order_id, lock=None, timeout=35, poll_i
         poll_interval = 0.2
 
     deadline = time.monotonic() + timeout
-    if not _RESULT_LOOKUP_LOCK.acquire(timeout=max(0.0, deadline - time.monotonic())):
-        raise TimeoutError("Another broker-result lookup is still running")
-
+    # No global lock: several orders may be tracked at once. Each history
+    # request is serialised by the per-client lock passed in as `lock`.
     try:
         async_lookup = getattr(client, "get_async_order", None)
         lookup_id = int(order_id) if str(order_id).isdigit() else order_id
@@ -151,4 +149,4 @@ def get_binary_option_net_profit(client, order_id, lock=None, timeout=35, poll_i
             f"confirmed order {order_id} before timeout{detail}"
         )
     finally:
-        _RESULT_LOOKUP_LOCK.release()
+        pass

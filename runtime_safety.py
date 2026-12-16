@@ -92,12 +92,15 @@ def install_crash_hooks():
 
 
 def order_execution_enabled(env=None):
-    """Orders are placed ONLY when ORDER_EXECUTION is exactly 'demo'.
+    """DEMO order execution is ON by default; ORDER_EXECUTION=off disables it.
 
-    Any other value, or no value, means scan-and-alert only (the default).
+    Fail closed: any other value (for example "live") disables orders. There is
+    no setting that enables real-money trading; the scanner also verifies the
+    PRACTICE account before every order.
     """
     source = os.environ if env is None else env
-    return str(source.get("ORDER_EXECUTION", "")).strip().lower() == "demo"
+    value = str(source.get("ORDER_EXECUTION", "")).strip().lower()
+    return value in ("", "demo")
 
 
 def reconnect_delay(failures, base=30, cap=300):

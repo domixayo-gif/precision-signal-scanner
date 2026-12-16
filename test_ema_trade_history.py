@@ -13,7 +13,7 @@ class EmaTradeHistoryTests(unittest.TestCase):
             history = EmaTradeHistory(path)
             history.record_accepted(
                 12345, "EURUSD", "call", 1.22, 0.82,
-                1_800_000_000, 2, 1,
+                1_800_000_000, 2,
                 {
                     "session_id": "run-123-1",
                     "strategy": "E",
@@ -39,7 +39,7 @@ class EmaTradeHistoryTests(unittest.TestCase):
             self.assertEqual(row["direction"], "CALL")
             self.assertEqual(row["stake"], "1.22")
             self.assertEqual(row["payout_percent"], "82.00")
-            self.assertEqual(row["recovery_attempt"], "1")
+            self.assertNotIn("recovery_attempt", row)
             self.assertEqual(row["outcome"], "WIN")
             self.assertEqual(row["net_profit"], "1.00")
             self.assertEqual(row["session_id"], "run-123-1")
@@ -55,7 +55,7 @@ class EmaTradeHistoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             history = EmaTradeHistory(Path(directory) / "ema_trade_history.csv")
             history.record_accepted(99, "GBPUSD", "put", 2.0, 0.75,
-                                    1_800_000_000, 2, 2)
+                                    1_800_000_000, 2)
             self.assertTrue(history.record_result(99, "UNVERIFIED"))
             with history.path.open(newline="", encoding="utf-8") as handle:
                 row = next(csv.DictReader(handle))
@@ -98,7 +98,7 @@ class EmaTradeHistoryTests(unittest.TestCase):
             )
             history = EmaTradeHistory(path)
             history.record_accepted(2, "USDJPY", "put", 1.0, None,
-                                    1_800_000_000, 2, 1)
+                                    1_800_000_000, 2)
             with path.open(newline="", encoding="utf-8") as handle:
                 rows = list(csv.DictReader(handle))
             self.assertEqual(len(rows), 2)

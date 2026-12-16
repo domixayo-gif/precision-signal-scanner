@@ -80,17 +80,11 @@ class SessionLedger:
         self.unconfirmed.add(key)
         return True
 
-    def mark_non_ema_unconfirmed(self):
-        for key, details in list(self.pending.items()):
-            if details["strategy"] != "E":
-                self.mark_unconfirmed(key)
-
     def end(self, reason):
         if not self.started or self.ended:
             return False
         self.ended_at = datetime.now(timezone.utc)
         self.end_reason = str(reason or "AUTO stopped")
-        self.mark_non_ema_unconfirmed()
         return True
 
     def build_report(self):

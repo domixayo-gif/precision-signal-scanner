@@ -3,11 +3,13 @@
 **Status: configured, NOT yet deployed or verified.** Nothing below has been run against a real host.
 
 ## Safety defaults
-- `ORDER_EXECUTION` unset = the scanner scans and sends Telegram alerts only. No orders, even if
-  `auto_mode.json` says AUTO is ON. Set `ORDER_EXECUTION=demo` only if you deliberately want PRACTICE orders.
-- Live (real-money) trading is not supported by this configuration; the code verifies PRACTICE mode.
-- A broker connection does **not** imply order permission; only `ORDER_EXECUTION=demo` + START AUTO does.
-- The existing EMA $1→$2→$4 martingale is unchanged and is reachable only when execution is enabled.
+- DEMO (PRACTICE) order execution is ON by default once AUTO is started. `ORDER_EXECUTION=off` turns
+  all order placement off. Real-money trading is not supported: the PRACTICE account is verified before every order.
+- Every order uses the same fixed stake (`STAKE` in `scanner.py`). There is no martingale, grid or recovery staking.
+- An order request that gets no answer within 12 s is NOT forgotten: the pair stays reserved, a late reply is
+  tracked, and otherwise the broker history is checked after expiry. If nothing matches it is reported as
+  "ORDER UNKNOWN" and excluded from P/L (never guessed).
+- Automatic safety stops affect only the current run. Only your STOP AUTO / strategy switch is saved to the repo.
 
 ## Environment variables
 See `.env.example`. Required to scan: `IQ_EMAIL`, `IQ_PASSWORD`. Required for alerts/commands:

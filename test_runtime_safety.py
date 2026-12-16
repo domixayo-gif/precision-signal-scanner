@@ -34,13 +34,16 @@ class RedactionTests(unittest.TestCase):
 
 
 class ExecutionSwitchTests(unittest.TestCase):
-    def test_default_disabled(self):
-        self.assertFalse(order_execution_enabled({}))
-        self.assertFalse(order_execution_enabled({"ORDER_EXECUTION": "live"}))
-        self.assertFalse(order_execution_enabled({"ORDER_EXECUTION": "true"}))
-
-    def test_only_demo_enables(self):
+    def test_demo_orders_on_by_default(self):
+        self.assertTrue(order_execution_enabled({}))
         self.assertTrue(order_execution_enabled({"ORDER_EXECUTION": "demo"}))
+
+    def test_off_disables(self):
+        self.assertFalse(order_execution_enabled({"ORDER_EXECUTION": "off"}))
+
+    def test_unknown_or_live_values_fail_closed(self):
+        for value in ("live", "real", "true", "1", "on"):
+            self.assertFalse(order_execution_enabled({"ORDER_EXECUTION": value}))
 
 
 class BackoffTests(unittest.TestCase):
