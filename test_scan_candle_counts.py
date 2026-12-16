@@ -50,11 +50,6 @@ class ScanCandleCountTests(unittest.TestCase):
             scanner.scan_market(True, False, "B", scanner.STRATEGY_GENERATION)
         return " | ".join(scanner.LAST_REJECTIONS)
 
-    def test_strategy_e_is_not_starved_of_candles(self):
-        reasons = self.scan("E")
-        self.assertNotIn("insufficient closed 5-minute", reasons, reasons)
-        self.assertNotIn("insufficient closed candles", reasons, reasons)
-
     def test_strategy_b_has_the_candles_it_needs(self):
         with mock.patch.object(scanner, "send_signal", lambda *a, **k: None):
             reasons = self.scan_b()

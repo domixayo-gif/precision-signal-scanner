@@ -18,7 +18,7 @@ def render(r, ledger):
         return "\n".join(L + [f"**CYCLE ABORTED:** {r['aborted']}"])
     ok, prob = ledger.verify()
     L += [f"- Ledger: {'intact' if ok else 'BROKEN: ' + prob} (head `{r['ledger_head'][:16]}`)",
-          f"- Safety invariants held: $1 fixed stake, $10 daily loss limit, $10 profit stop, 50-trade cap, no martingale, no real money.",
+          f"- Safety invariants held: $1 fixed stake, $20 daily loss limit, $30 profit stop, 200-trade cap, no martingale, no real money.",
           f"- Memory: {r['counts']['signals']} signals, {r['counts']['outcomes']} outcomes, {r['counts']['live_trades']} live trades "
           f"({r['new_live_signals']} new live signals this cycle, {r['restored_signals']} restored from the mirror)",
           f"- Baseline: `{r['baseline_id']}` ({r['baseline_status']})", ""]

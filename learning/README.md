@@ -42,7 +42,7 @@ Streaks: `stats.luck_assessment` gives the exact binomial p-value against the br
 ## Safety model
 
 * `safety.validate_params` is a strict whitelist with ranges: signal logic only. `stake`, `martingale`, limits, caps, account or order parameters are rejected by name.
-* `safety.verify_scanner_invariants` checks the real source (`$1` stake, `$10` daily loss limit, `50` trade cap, `$10` profit stop, stake never multiplied); a drifted value aborts the cycle and logs `safety_block`.
+* `safety.verify_scanner_invariants` checks the real source (`$1` stake, `$20` daily loss limit, `200` trade cap, `$30` profit stop, stake never multiplied); a drifted value aborts the cycle and logs `safety_block`.
 * `SessionSimulator` applies the same stops to every simulated session. No martingale anywhere.
 * The package imports no broker client and no network library. A test enforces this.
 * Real-money mode is never touched or enabled.

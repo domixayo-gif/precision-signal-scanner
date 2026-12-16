@@ -1,4 +1,5 @@
-"""Strategy E — Tournament Z-Score Reversion (SIGNAL-ONLY: it never places ordinary demo or real orders).
+"""Z-score reversion — RESEARCH ONLY. Former Strategy E; RETIRED from the live scanner (no edge found, see AUDIT_2026-12.md).
+Kept for the backtester and the learning package. It is not reachable from scanner.py and never places orders.
 
 Rule (CALL/PUT against an extreme): on the latest CLOSED 1-minute candle, compute
     z = (close - mean(last 15 closes)) / sample_std(last 15 closes)

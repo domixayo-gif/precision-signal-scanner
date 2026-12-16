@@ -13,7 +13,6 @@ from account_mode import load_account_config, mode_matches, LiveArming
 from risk_limits import DailyLossTracker
 from remote_state import GitHubFileStore
 from momentum_strategy import calculate_signal as calculate_momentum_signal
-from zscore_strategy import calculate_signal as calculate_zscore_signal
 from session_reporting import SessionLedger
 from fusion_strategy import calculate_signal as calculate_fusion_signal
 from market_conditions import describe_conditions, confidence_score
@@ -51,7 +50,8 @@ def _remote_store(path):
     return GitHubFileStore(token, repo, STATE_BRANCH, path) if token and repo else None
 # Daily P/L is also kept on the bot-state branch so the limit survives scanner restarts.
 DAILY = DailyLossTracker(os.path.join(os.getenv("STATE_DIR", "state"), "daily_pnl.json"),
-                         ACCOUNT.daily_loss_limit, store=_remote_store("daily_pnl.json"))
+                         ACCOUNT.daily_loss_limit, store=_remote_store("daily_pnl.json"),
+                         profit_target=ACCOUNT.daily_profit_target, max_trades=ACCOUNT.max_trades_per_day)
 STATUS_STORE = _remote_store("status.json")
 # Adaptive expiry: records every signal + shadow outcomes at 1/2/3/5/6 min. A non-default expiry is used
 # ONLY when the committed expiry_evidence.json proves it (see expiry_policy.py); otherwise each
@@ -66,8 +66,8 @@ HEARTBEAT_SECONDS, REQUEST_TIMEOUT = 300, 15
 MAX_SYMBOLS_PER_SCAN, TOP_SIGNALS, PROGRESS_EVERY = 40, 3, 10
 MAX_SIGNAL_AGE_SECONDS, ORDER_REQUEST_TIMEOUT = 90, 12
 MAX_CONCURRENT_TRADES = 3
-MAX_TRADES_PER_AUTO_SESSION = max(0, int(float(os.getenv("MAX_TRADES_PER_AUTO_SESSION", "50") or 50)))  # 0 = no cap
-RUN_PROFIT_TARGET = max(0.0, float(os.getenv("RUN_PROFIT_TARGET", "10") or 0))  # default $10 confirmed net per run; 0 = off
+# Daily limits (loss $20, profit target $30, 200 trades) live in account_mode.py and are enforced by DAILY
+# (risk_limits.py): persisted per UTC day, latched, and independent of runs/restarts.
 LATE_RESPONSE_WAIT_SECONDS, HISTORY_SETTLE_SECONDS, RESULT_EXTRA_WAIT_SECONDS = 90, 20, 90
 MAX_CONSECUTIVE_ORDER_TIMEOUTS = 3
 HISTORY_LOCK_WAIT_SECONDS = 2
@@ -78,13 +78,11 @@ FIVE_MIN_FETCH_COUNT = 100
 STRATEGY_SETTINGS = {
     "B": {"name": "Breakout & Retest", "expiry_minutes": 2, "scan_interval_seconds": 30, "lookback": 60},
     "M": {"name": "Momentum 10", "expiry_minutes": 1, "scan_interval_seconds": 60, "lookback": 50},
-    # E = tournament z-score reversion. SIGNAL-ONLY: scans, journals and alerts, but never places an order
-    # (it is unvalidated and its staking belongs to a separate tournament mode that is not connected).
-    "E": {"name": "Tournament Z-Score Reversion (signal-only, unvalidated)", "expiry_minutes": 5, "scan_interval_seconds": 30,
-          "lookback": 60, "signal_only": True},
+    # Strategy E is RETIRED: its z-score reversion rule showed no edge (see AUDIT_2026-12.md) and it was tied to the
+    # tournament mode, which is removed. A replacement will only be added when it passes validation.
     "F": {"name": "Precision Fusion X — Strict Confluence", "expiry_minutes": 2, "scan_interval_seconds": 30, "lookback": 300},
 }
-ACTIVE_STRATEGY = "E"
+ACTIVE_STRATEGY = "M"
 STRATEGY_GENERATION = 0
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
 GITHUB_REPOSITORY = os.getenv("GITHUB_REPOSITORY", "")
@@ -619,7 +617,7 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
     global LAST_SCAN_ERROR, LAST_REJECTIONS
     strategy = str(strategy or ACTIVE_STRATEGY).upper()
     generation = STRATEGY_GENERATION if generation is None else int(generation)
-    if strategy in ("M", "E", "F"):
+    if strategy in ("M", "F"):
         return scan_indicator_market(manual, auto_eligible, strategy, generation, auto_generation)
     results, rejected = [], {}
     scanned = attempted = total = 0
@@ -787,9 +785,7 @@ def send_indicator_signal(signal, manual=False):
                   f"5-minute trend: {signal.get('trend_5m', 'unknown')} | ALMA: {signal.get('alma_direction', 'unknown')}\n"
                   f"CHOP25: {signal.get('choppiness', 'unknown')} | ADX14: {signal.get('adx14', 0):.2f} | RSI14: {signal.get('rsi14', 0):.2f}")
     else:
-        detail = (f"Z-score ({signal.get('lookback', 15)} candles): {signal.get('zscore', 0):+.2f} (threshold ±{signal.get('threshold', 3.0)})\n"
-                  f"Price: {signal.get('price', 0):.6f} | Mean: {signal.get('mean', 0):.6f}\n"
-                  f"SIGNAL ONLY — no order is placed for this strategy (unvalidated).")
+        detail = f"Strategy {strategy} signal."
     telegram_send(
         f"📣 {strategy} — {name} SIGNAL\n{display_asset(signal.get('asset'))} — {direction}\n"
         f"Entry: closed 1-minute candle ({lagos_time(stamp)})\n{detail}\n"
@@ -849,8 +845,6 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
             closed_trend = []
             if strategy == "M":
                 signal, reason = calculate_momentum_signal(asset, closed, CANDLE_SECONDS)
-            elif strategy == "E":
-                signal, reason = calculate_zscore_signal(asset, closed, CANDLE_SECONDS)
             else:
                 trend_candles = fetch_candles(asset, timeframe=300, count=FIVE_MIN_FETCH_COUNT)
                 if trend_candles is None:
@@ -952,22 +946,23 @@ def _parse_int_env(name, default):
         return default
 
 
+DAILY_STOP_MESSAGES = {
+    "daily_loss_limit": "🛑 AUTO OFF: daily loss limit {loss} reached. Trading stays stopped for the rest of the UTC day.",
+    "daily_profit_target": "🎯 AUTO OFF: daily profit target {profit} reached. Trading stays stopped for the rest of the UTC day.",
+    "max_trades_per_day": "🛑 AUTO OFF: {trades} trades reached for the UTC day.",
+    "daily state unreadable": "🛑 AUTO OFF: the daily risk state cannot be read, so no new orders are allowed.",
+}
+
+
 def _handle_cap_and_target():
-    """Stop AUTO (this run only) when a configured run limit has been reached."""
-    with STATE_LOCK:
-        cap_hit = MAX_TRADES_PER_AUTO_SESSION > 0 and AUTO_SESSION_ACCEPTED >= MAX_TRADES_PER_AUTO_SESSION
-        # Profit stop counts the whole UTC day, so a restart cannot re-arm it.
-        target_hit = RUN_PROFIT_TARGET > 0 and (SESSION_LEDGER.net_profit >= RUN_PROFIT_TARGET
-                                                or DAILY.net_today() >= RUN_PROFIT_TARGET)
-    if AUTO_MODE and DAILY.blocked(0.0):
-        set_auto(False, "Daily loss limit reached")
-        telegram_send(f"🛑 AUTO OFF: daily loss limit {money(ACCOUNT.daily_loss_limit)} reached.")
-    elif target_hit and AUTO_MODE:
-        set_auto(False, f"Run profit target of {money(RUN_PROFIT_TARGET)} confirmed")
-        telegram_send(f"🎯 RUN TARGET REACHED — confirmed net P/L is {money(RUN_PROFIT_TARGET)} or higher. AUTO is OFF for this run.")
-    elif cap_hit and AUTO_MODE:
-        set_auto(False, f"{MAX_TRADES_PER_AUTO_SESSION} accepted trades reached")
-        telegram_send(f"🛑 AUTO MODE OFF — {MAX_TRADES_PER_AUTO_SESSION} accepted PRACTICE trades reached for this run.")
+    """Stop AUTO when a daily limit (loss, profit target or trade cap) has been reached. Not undone by a restart."""
+    reason = DAILY.stop_reason()
+    if reason and AUTO_MODE:
+        set_auto(False, f"Daily stop: {reason}")
+        text = DAILY_STOP_MESSAGES.get(reason, "🛑 AUTO OFF: daily limit reached ({reason}).")
+        telegram_send(text.format(loss=money(ACCOUNT.daily_loss_limit), profit=money(ACCOUNT.daily_profit_target),
+                                  trades=ACCOUNT.max_trades_per_day, reason=reason))
+    return reason
 
 
 def _track_order_result(client, order_id, asset, direction, stake, expiry_minutes, strategy):
@@ -1033,7 +1028,7 @@ def _register_accepted_order(client, order_id, asset, direction, stake, expiry_m
     telegram_send(f"🟡 {ACCOUNT_LABEL} ORDER ACCEPTED{' (confirmed late)' if late else ''}\n{display_asset(asset)} — {direction.upper()}\nOrder ID: {order_id}\n"
                   f"Strategy: {strategy} | Stake: {money(stake)} (fixed) | Expiry: {expiry_minutes} minute(s)\n"
                   f"Open exposure: {TRADE_EXPOSURE.count(time.time())}/{MAX_CONCURRENT_TRADES}\n"
-                  f"Session trades: {AUTO_SESSION_ACCEPTED}" + (f"/{MAX_TRADES_PER_AUTO_SESSION}" if MAX_TRADES_PER_AUTO_SESSION > 0 else " (no cap)"))
+                  f"Trades today: {DAILY.trades}/{ACCOUNT.max_trades_per_day}")
     if track:
         threading.Thread(target=_track_order_result, name=f"result-{order_id}",
                          args=(client, order_id, asset, direction, stake, expiry_minutes, strategy),
@@ -1142,16 +1137,14 @@ def execute_signal(signal):
     if auto_generation != AUTO_SESSION_GENERATION:
         logging.info("Skipping queued signal from an older AUTO session generation.")
         return False
-    if MAX_TRADES_PER_AUTO_SESSION > 0 and AUTO_SESSION_ACCEPTED >= MAX_TRADES_PER_AUTO_SESSION:
-        set_auto(False, f"{MAX_TRADES_PER_AUTO_SESSION} accepted trades reached")
-        telegram_send(f"🛑 AUTO MODE OFF — {MAX_TRADES_PER_AUTO_SESSION} accepted PRACTICE trades reached.")
+    if strategy not in STRATEGY_SETTINGS or strategy != ACTIVE_STRATEGY or generation != STRATEGY_GENERATION:
+        logging.info("Skipping signal from inactive/unknown strategy or generation: %s/%s", strategy, generation)
+        return False
+    if _handle_cap_and_target():
         return False
     if not practice_mode_verified():
         set_auto(False, "PRACTICE mode could not be verified")
         telegram_send("🛑 AUTO STOPPED: PRACTICE mode could not be verified.")
-        return False
-    if strategy != ACTIVE_STRATEGY or generation != STRATEGY_GENERATION:
-        logging.info("Skipping signal from inactive strategy/generation: %s/%s", strategy, generation)
         return False
     expiry_minutes = int(signal.get("expiry_minutes", STRATEGY_SETTINGS[strategy]["expiry_minutes"]))
     asset = str(signal.get("asset", ""))
@@ -1188,9 +1181,14 @@ def execute_signal(signal):
         return False
     with STATE_LOCK:
         at_risk = TRADE_EXPOSURE.count(time.time()) * order_stake
-    if DAILY.blocked(at_risk + order_stake):
-        set_auto(False, "Daily loss limit reached")
-        telegram_send(f"🛑 AUTO OFF: daily loss limit {money(ACCOUNT.daily_loss_limit)} reached (open stakes included). No order placed.")
+    stop = DAILY.stop_reason(at_risk + order_stake)
+    if stop:
+        set_auto(False, f"Daily stop: {stop}")
+        telegram_send(f"🛑 AUTO OFF: daily limit '{stop}' (open stakes included). No order placed.")
+        return False
+    if not DAILY.reserve_trade():   # counted and persisted BEFORE the order is sent
+        set_auto(False, "Daily risk state could not be saved")
+        telegram_send("🛑 AUTO OFF: could not persist the daily trade counter, so no order was placed.")
         return False
     # Mark this candle before sending the request, so a timed-out request is never retried for the same candle.
     LAST_SIGNAL_BY_ASSET[signal_key] = str(candle_time)
@@ -1276,14 +1274,17 @@ def execute_signal(signal):
     IN_FLIGHT_ORDER_REQUESTS = max(0, IN_FLIGHT_ORDER_REQUESTS - 1)
     if status == "cancelled":
         logging.info("Order safely cancelled before broker submission: %s", response)
+        DAILY.release_trade()
         return False
     if status == "unavailable":
         LAST_ORDER_STATUS = f"SKIPPED — {display_asset(asset)} {direction.upper()}: {response}"
         logging.info("Skipped broker order locally for %s: %s", asset, response)
+        DAILY.release_trade()
         telegram_send(f"⚪ ORDER SKIPPED — NOT SENT TO BROKER\n{display_asset(asset)} {direction.upper()}\nReason: {str(response)[:180]}")
         return False
     if status == "safety":
         ORDER_REJECTED += 1
+        DAILY.release_trade()
         LAST_ORDER_STATUS = f"BLOCKED: {display_asset(asset)} {direction.upper()} — PRACTICE verification failed"
         set_auto(False, str(response))
         telegram_send("🛑 AUTO STOPPED: " + str(response))
@@ -1300,6 +1301,7 @@ def execute_signal(signal):
     accepted, order_id = parse_order_response(response)
     if not accepted:
         ORDER_REJECTED += 1
+        DAILY.release_trade()   # the broker explicitly refused: no order exists
         detail = re.sub(r"[\r\n]+", " ", str(order_id))[:220]
         LAST_ORDER_STATUS = f"BROKER REJECTED: {display_asset(asset)} {direction.upper()} — {detail[:120]}"
         logging.info("Practice order rejected for %s: %r", asset, response)
@@ -1322,6 +1324,9 @@ def set_auto(enabled, reason="", persist=True, resumable=False):
     if enabled and ACCOUNT_MODE != "PRACTICE":
         persist = False  # REAL mode is never auto-resumed after a restart
     transitioned_off = False
+    if enabled and DAILY.stop_reason():
+        logging.warning("AUTO start refused: daily stop '%s' is active for this UTC day.", DAILY.stop_reason())
+        return False
     with STATE_LOCK:
         if enabled and not AUTO_MODE:
             if not SESSION_LEDGER.start():
@@ -1548,8 +1553,6 @@ def parse_strategy_command(command):
         "B - BREAKOUT": "B", "BREAKOUT": "B", "BREAKOUT & RETEST": "B",
         "M": "M", "/M": "M", "STRATEGY M": "M", "/STRATEGY M": "M",
         "M - MOMENTUM": "M", "MOMENTUM": "M", "MOMENTUM 10": "M",
-        "E": "E", "/E": "E", "STRATEGY E": "E", "/STRATEGY E": "E",
-        "E - ZSCORE": "E", "E — Z-SCORE": "E", "ZSCORE": "E", "Z-SCORE": "E", "E - EMA": "E",
         "F": "F", "/F": "F", "STRATEGY F": "F", "/STRATEGY F": "F",
         "F - FUSION": "F", "FUSION": "F", "PRECISION FUSION X": "F",
     }
@@ -1582,7 +1585,7 @@ def status_message():
             f"Order requests: {ORDER_ATTEMPTS} | Accepted: {ORDER_ACCEPTED} | Rejected: {ORDER_REJECTED} | Timed-out/unknown: {ORDER_UNKNOWN}\n"
             f"Last order: {LAST_ORDER_STATUS}\n"
             f"Open trades: {TRADE_EXPOSURE.count(time.time())}/{MAX_CONCURRENT_TRADES}\n"
-            f"Trades this AUTO session: {AUTO_SESSION_ACCEPTED}/{MAX_TRADES_PER_AUTO_SESSION or 'no cap'}\n"
+            f"Trades today: {DAILY.trades}/{ACCOUNT.max_trades_per_day} | Net today: {money(DAILY.net_today())} (stop at -{money(ACCOUNT.daily_loss_limit)} / +{money(ACCOUNT.daily_profit_target)})\n"
             f"Session P/L (confirmed): {money(SESSION_LEDGER.net_profit)} | W/L/D: {SESSION_LEDGER.wins}/{SESSION_LEDGER.losses}/{SESSION_LEDGER.draws}\n"
 
             f"Discovered assets: {LAST_ASSET_COUNT}\nLast scan: {age}\n"
@@ -1612,7 +1615,9 @@ def process_telegram_update(update):
         select_strategy(selected)
         return
     if command in ("/START", "START AUTO"):
-        if STRATEGY_SETTINGS.get(ACTIVE_STRATEGY, {}).get("signal_only"):
+        if DAILY.stop_reason():
+            telegram_send(f"AUTO refused: daily stop '{DAILY.stop_reason()}' is active. Trading resumes only on the next UTC day, and only when you send START AUTO.")
+        elif STRATEGY_SETTINGS.get(ACTIVE_STRATEGY, {}).get("signal_only"):
             telegram_send(f"AUTO refused: {strategy_label()} is signal-only and never places orders. Choose B, M or F to trade on PRACTICE.")
         elif not AUTO_TRADING_ALLOWED:
             telegram_send("AUTO is disabled in this scanner.")
@@ -1629,7 +1634,7 @@ def process_telegram_update(update):
                     telegram_send("⏳ Previous AUTO session is still waiting for its broker result/report. Please wait before starting another session.")
                     return
                 AUTO_SESSION_ACCEPTED = 0
-            telegram_send(f"🟢 AUTO MODE ON\nSelected strategy: {strategy_label()}\nPRACTICE verified. Every order uses the same fixed stake; stakes never change after losses.\nSession limit: {MAX_TRADES_PER_AUTO_SESSION or 'none'} accepted trades. Max concurrent open trades: {MAX_CONCURRENT_TRADES}; one open trade per asset.\nEach START AUTO begins a fresh independent run; a confirmed P/L report is sent when AUTO ends.")
+            telegram_send(f"🟢 AUTO MODE ON\nSelected strategy: {strategy_label()}\nPRACTICE verified. Every order uses the same fixed stake; stakes never change after losses.\nDaily limits: loss {money(ACCOUNT.daily_loss_limit)}, profit target {money(ACCOUNT.daily_profit_target)}, {ACCOUNT.max_trades_per_day} trades (persisted; a restart does not reset them). Max concurrent open trades: {MAX_CONCURRENT_TRADES}; one open trade per asset.\nEach START AUTO begins a fresh independent run; a confirmed P/L report is sent when AUTO ends.")
     elif command.startswith("CONFIRM LIVE"):
         if not ACCOUNT.is_real:
             telegram_send("Not in REAL mode; nothing to confirm. This scanner is on PRACTICE.")
@@ -1667,9 +1672,9 @@ def process_telegram_update(update):
     elif command in ("STATUS", "/STATUS"):
         telegram_send(status_message())
     elif command in ("/HELP", "HELP"):
-        telegram_send("Strategy buttons: B — Breakout & Retest; M — Momentum 10; E — Tournament Z-Score (signal only, never trades); F — Precision Fusion X strict confluence\nSTART AUTO — enable PRACTICE trades for the selected strategy\nSTOP AUTO — stop new orders\nSCAN MARKET — report-only scan\nREGULAR PAIRS / OTC PAIRS / BOTH MARKETS — choose market\nSTATUS — scanner status\nSwitching strategy always turns AUTO OFF. One strategy can trade at a time. A broker-confirmed session P/L report is sent when AUTO ends.")
+        telegram_send("Strategy buttons: B — Breakout & Retest; M — Momentum 10; F — Precision Fusion X strict confluence\nSTART AUTO — enable PRACTICE trades for the selected strategy\nSTOP AUTO — stop new orders\nSCAN MARKET — report-only scan\nREGULAR PAIRS / OTC PAIRS / BOTH MARKETS — choose market\nSTATUS — scanner status\nSwitching strategy always turns AUTO OFF. One strategy can trade at a time. A broker-confirmed session P/L report is sent when AUTO ends.")
     else:
-        telegram_send("Unknown command. Use B, M, E, F, START AUTO, STOP AUTO, SCAN MARKET, REGULAR PAIRS, OTC PAIRS, BOTH MARKETS, STATUS, or /HELP.")
+        telegram_send("Unknown command. Use B, M, F, START AUTO, STOP AUTO, SCAN MARKET, REGULAR PAIRS, OTC PAIRS, BOTH MARKETS, STATUS, or /HELP.")
 
 
 def telegram_listener():
@@ -1716,8 +1721,9 @@ def build_status():
         "updated_utc": utc_now().isoformat() if hasattr(utc_now(), "isoformat") else str(utc_now()),
         "account": ACCOUNT_LABEL, "order_execution": bool(AUTO_TRADING_ALLOWED),
         "strategy": ACTIVE_STRATEGY, "auto_mode": bool(AUTO_MODE), "auto_stop_reason": AUTO_STOP_REASON,
-        "stake": STAKE, "daily_loss_limit": ACCOUNT.daily_loss_limit, "run_profit_target": RUN_PROFIT_TARGET,
-        "max_trades_per_run": MAX_TRADES_PER_AUTO_SESSION,
+        "stake": STAKE, "daily_loss_limit": ACCOUNT.daily_loss_limit, "daily_profit_target": ACCOUNT.daily_profit_target,
+        "max_trades_per_day": ACCOUNT.max_trades_per_day, "trades_today": DAILY.trades,
+        "daily_stop": DAILY.stop_reason(), "live_trading": ACCOUNT.is_real,
         "daily_net": DAILY.net_today(), "daily_state_error": DAILY.load_error,
         "last_scan": {"scanned": LAST_SCAN_SCANNED, "total": LAST_SCAN_TOTAL, "candidates": LAST_SCAN_CANDIDATES,
                       "timed_out": LAST_SCAN_TIMED_OUT, "error": LAST_SCAN_ERROR,
@@ -1797,7 +1803,7 @@ def main():
     load_auto_mode()
     load_remote_journal()
     startup_auto_note = "AUTO will resume automatically after PRACTICE verification." if AUTO_START_REQUESTED else "AUTO is OFF; send START AUTO to enable PRACTICE execution."
-    telegram_send(f"🚀 IQ OPTION SCANNER STARTING\nSelected strategy: {strategy_label()}\nPRACTICE-only scanner is connecting. {startup_auto_note}\nSend STOP AUTO at any time to stop trading persistently.\nChoose B, M, E, or F at any time; switching turns AUTO OFF.\nManual SCAN MARKET sends signals only and never places trades.\nMax open exposure: 3 trades total, 1 per pair. A broker-confirmed session P/L report is sent when AUTO ends.")
+    telegram_send(f"🚀 IQ OPTION SCANNER STARTING\nSelected strategy: {strategy_label()}\nPRACTICE-only scanner is connecting. {startup_auto_note}\nSend STOP AUTO at any time to stop trading persistently.\nChoose B, M, or F at any time; switching turns AUTO OFF.\nManual SCAN MARKET sends signals only and never places trades.\nMax open exposure: 3 trades total, 1 per pair. A broker-confirmed session P/L report is sent when AUTO ends.")
     if DAILY.load_error:
         logging.error("DAILY STATE: %s. New orders are blocked until it can be read.", DAILY.load_error)
     for warning in ACCOUNT.warnings:
@@ -1832,7 +1838,7 @@ def main():
                 logging.info("BROKER RECONNECTED after %d failed attempt(s).", connect_failures)
                 connect_failures = 0
             if (AUTO_START_REQUESTED and not AUTO_MODE and AUTO_TRADING_ALLOWED and ACCOUNT_MODE == "PRACTICE"
-                    and not DAILY.blocked(0.0) and not (RUN_PROFIT_TARGET > 0 and DAILY.net_today() >= RUN_PROFIT_TARGET)):
+                    and not DAILY.blocked(0.0)):
                 if practice_mode_verified():
                     if set_auto(True, "Restored saved AUTO preference after scanner restart", persist=False):
                         AUTO_SESSION_ACCEPTED = 0
