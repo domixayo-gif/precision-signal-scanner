@@ -1,6 +1,6 @@
 # Adaptive timeframe & expiry system
 
-**Status: measuring only. Every strategy still trades its original expiry (B 2m, M 1m, E 2m, F 2m).**
+**Status: measuring only. Every strategy still trades its original expiry (B 2m, M 1m, E 5m (signal-only), F 2m).**
 No historical or live evidence exists yet that any other expiry is better, so none is used.
 
 ## What it does

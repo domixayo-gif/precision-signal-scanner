@@ -33,7 +33,7 @@ class FakeClient:
 
 
 def signal(asset="EURUSD"):
-    return {"asset": asset, "direction": "call", "strategy": "E", "generation": scanner.STRATEGY_GENERATION,
+    return {"asset": asset, "direction": "call", "strategy": "F", "generation": scanner.STRATEGY_GENERATION,
             "candle_time": int(time.time()) - 5, "expiry_minutes": 2, "price": 1.1}
 
 
@@ -56,7 +56,7 @@ class ExecutionFlowTests(unittest.TestCase):
             p.start(); self.addCleanup(p.stop)
         scanner.AUTO_TRADING_ALLOWED = True
         scanner.AUTO_MODE = True
-        scanner.ACTIVE_STRATEGY = "E"
+        scanner.ACTIVE_STRATEGY = "F"
         scanner.BROKER_ACTIVE_NAMES = {"EURUSD": "EURUSD-op", "GBPUSD": "GBPUSD-op"}
         scanner.LAST_TURBO_INIT_INFO = {"result": {"turbo": {"actives": {"1": {"name": "front.EURUSD-op", "enabled": True},
                                                                          "2": {"name": "front.GBPUSD-op", "enabled": True}}}}}
