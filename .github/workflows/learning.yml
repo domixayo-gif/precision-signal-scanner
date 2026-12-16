@@ -1,0 +1,76 @@
+name: Learning cycle (research only)
+
+# Runs the self-improving research loop. It NEVER trades: it has no broker credentials unless you opt in to
+# history download below, it cannot change the scanner, and its output is a report plus validated-version records.
+# Persistent memory lives on the bot-state branch under learning/ (ledger, signals mirror, versions, reports).
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "40 */6 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: learning-cycle
+  cancel-in-progress: false
+
+jobs:
+  learn:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install requirements
+        run: python -m pip install -r requirements.txt
+      - name: Run learning tests
+        run: python -m unittest test_learning
+      - name: Restore persistent memory from the bot-state branch
+        run: |
+          if git ls-remote --exit-code --heads origin bot-state >/dev/null 2>&1; then
+            git fetch --depth 1 origin bot-state
+            git worktree add --detach ../bot_state FETCH_HEAD
+          else
+            mkdir -p ../bot_state
+          fi
+          mkdir -p learning_state
+          [ -d ../bot_state/learning ] && cp -r ../bot_state/learning/. learning_state/ || true
+      - name: Download candle history (read-only, OPTIONAL)
+        # Off by default because a second login on the scanner's IQ Option account may disconnect the live scanner.
+        # Enable by setting the repository variable LEARNING_FETCH_HISTORY=on, or run fetch_history.py on a separate machine.
+        if: ${{ vars.LEARNING_FETCH_HISTORY == 'on' }}
+        continue-on-error: true
+        env:
+          IQ_EMAIL: ${{ secrets.IQ_EMAIL }}
+          IQ_PASSWORD: ${{ secrets.IQ_PASSWORD }}
+        run: python fetch_history.py --assets "${{ vars.LEARNING_ASSETS || 'EURUSD-OTC,GBPUSD-OTC,EURJPY-OTC' }}" --days 14 --out history
+      - name: Run one learning cycle
+        run: python -m learning cycle --state-dir learning_state --history-dir history --journal "../bot_state/journal/*.json" --journal "../bot_state/signal_journal.json"
+      - name: Save memory and reports back to the bot-state branch
+        run: |
+          git config user.name "learning-bot"
+          git config user.email "learning-bot@users.noreply.github.com"
+          rm -f learning_state/signals.db learning_state/signals.db-wal learning_state/signals.db-shm
+          if [ ! -e ../bot_state/.git ]; then
+            echo "bot-state branch does not exist yet; the scanner creates it. Skipping save (report is still uploaded)."
+            exit 0
+          fi
+          mkdir -p ../bot_state/learning
+          cp -r learning_state/. ../bot_state/learning/
+          cd ../bot_state
+          git add learning
+          git commit -m "learning cycle: $(date -u +%FT%TZ)" || { echo "nothing to save"; exit 0; }
+          for i in 1 2 3 4; do
+            git push origin HEAD:bot-state && break
+            git pull --rebase origin bot-state || true
+            sleep $((i * 5))
+          done
+      - name: Upload the report
+        uses: actions/upload-artifact@v4
+        with:
+          name: learning-report
+          path: learning_state/reports/latest.md

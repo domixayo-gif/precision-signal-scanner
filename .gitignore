@@ -5,3 +5,5 @@ __pycache__/
 ema_trade_history.csv
 ema_scan_audit.csv
 state/
+learning_state/
+history/
