@@ -456,6 +456,16 @@ def get_asset_names():
             broker_name = raw_name.rsplit(".", 1)[-1].strip()
             asset_key = broker_name if is_otc else symbol
             candidates[asset_key] = broker_name
+            # The broker library's built-in pair table lacks many OTC pairs, so candle requests
+            # for them silently return nothing ("Asset X not found on consts"). Register the
+            # broker's own active ID so every discovered pair can be scanned.
+            try:
+                if isinstance(getattr(OP_code, "ACTIVES", None), dict) and asset_key not in OP_code.ACTIVES:
+                    OP_code.ACTIVES[asset_key] = int(active_id if active_id is not None
+                                                     else active.get("id", active.get("active_id")))
+                    counts["registered_ids"] = counts.get("registered_ids", 0) + 1
+            except (TypeError, ValueError):
+                pass
 
         supported = sorted(candidates)
         BROKER_ACTIVE_NAMES = dict(candidates)
@@ -492,6 +502,8 @@ def get_asset_names():
             counts["supported_fx"], counts["regular"], counts["otc"], len(supported)
         )
         logging.info("Asset discovery detail: %s", LAST_ASSET_DIAGNOSTIC)
+        if counts.get("registered_ids"):
+            logging.info("Registered %d broker active ID(s) missing from the library's pair table.", counts["registered_ids"])
         return supported
     except Exception as exc:
         logging.exception("Could not parse IQ Option binary/turbo active list: %s", exc)

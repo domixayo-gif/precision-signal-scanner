@@ -82,3 +82,30 @@ class ScanCandleCountTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AssetIdRegistrationTests(unittest.TestCase):
+    def test_pairs_missing_from_library_table_get_their_broker_id(self):
+        init = {"result": {"turbo": {"actives": {
+            "99001": {"name": "front.EURTHB-OTC", "enabled": True},
+            "99002": {"name": "front.JPYTHB-OTC", "enabled": True, "is_suspended": True},
+        }}}}
+        client = types.SimpleNamespace(get_all_init=lambda: init)
+        table = scanner.OP_code.ACTIVES
+        table.pop("EURTHB-OTC", None); table.pop("JPYTHB-OTC", None)
+        self.addCleanup(lambda: [table.pop(k, None) for k in ("EURTHB-OTC", "JPYTHB-OTC")])
+        scanner.IQ = client
+        scanner.MARKET_MODE = "BOTH"
+        names = scanner.get_asset_names()
+        self.assertEqual(names, ["EURTHB-OTC"])
+        self.assertEqual(table["EURTHB-OTC"], 99001)          # candle requests can now resolve it
+        self.assertNotIn("JPYTHB-OTC", table)                 # suspended pairs are not touched
+
+    def test_existing_library_ids_are_never_overwritten(self):
+        table = scanner.OP_code.ACTIVES
+        table["EURUSD-OTC"] = 76
+        self.addCleanup(lambda: table.pop("EURUSD-OTC", None))
+        init = {"result": {"turbo": {"actives": {"5": {"name": "front.EURUSD-OTC", "enabled": True}}}}}
+        scanner.IQ = types.SimpleNamespace(get_all_init=lambda: init)
+        scanner.get_asset_names()
+        self.assertEqual(table["EURUSD-OTC"], 76)
