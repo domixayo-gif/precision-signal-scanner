@@ -229,7 +229,7 @@ class StrategyELoopTests(Env):
         self.promote_e()
         text = open(os.path.join(self.state, "strategy_report.md")).read()
         self.assertIn("Strategy E", text)
-        self.assertIn("active version: O-", text)
+        self.assertIn("current version: O-", text)
         self.assertIn("cannot change the $1 stake", text)
         self.assertTrue(os.listdir(os.path.join(self.state, "reports")))
         version, history = sr.active_version(self.ledger(), "E")

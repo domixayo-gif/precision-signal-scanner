@@ -53,3 +53,7 @@ Every closed batch (any stop reason) is reviewed once by `python -m learning rev
 7. **Report** – each cycle writes `learning/strategy_report.md` (+ `learning/reports/strategy-cycle-*.md`): what each strategy did, weaknesses, proposals, test results, applied/rolled back, active version (`original` or `O-…`).
 
 The loop can never change the $1 stake, $20/$30 limits, 100-trade cap, PRACTICE-only rule, expiry or entry conditions (`learning/safety.py` checks this against the source before every review).
+
+## Learning trigger and persistence (updated)
+- **Every closed batch** (loss limit, profit target, 100-trade cap, any other stop) is archived first; only then is the learning workflow requested, once per batch (`scanner.learning_housekeeping`). Failures are retried after 10 minutes, a review that never appears is requested again after 45 minutes, and the 6-hourly cycle remains the backup. The review only ever reads closed batches. A learning failure changes only the batch's `learning` status, never orders or P/L.
+- **GitHub 409 Conflict:** the contents API returns 409 when the `bot-state` branch moves while a write is in flight, so any other commit (status heartbeat, journal, archive, a learning push) can collide with a batch save. All writes in the scanner are now serialised by one lock and retried up to 6 times with a fresh sha and jittered back-off. If it still fails, the save raises, `BATCH.error` is set and **no order can be placed** (fail closed). Instance fencing and the reserve-before-order rule are unchanged.

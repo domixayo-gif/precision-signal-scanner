@@ -1020,11 +1020,26 @@ def _handle_cap_and_target():
     telegram_send(f"📦 BATCH {number} STOPPING: {text}.\nNo new orders. Waiting for open trades to settle, then the report and learning review run.")
 
 
+LEARNING_RETRY_SECONDS = 600       # a failed dispatch is retried at most this often (the 6-hourly cycle is the backup)
+LEARNING_STALE_SECONDS = 2700      # a dispatched review that never shows up is requested again after this long
+_LEARNING_LOCK = threading.Lock()
+_LEARNING_INFLIGHT = {}            # batch number -> monotonic time of the last dispatch attempt
+
+
 def _dispatch_learning(batch_number):
-    """Ask the cloud learning workflow to review a closed loss-limit batch (it never touches trading)."""
+    """Ask the cloud learning workflow to review a CLOSED, archived batch (it never touches trading).
+
+    One dispatch per batch at a time: the in-flight table blocks duplicates, failures are retried after a delay, and the
+    workflow itself is serialised (concurrency group) and idempotent (a batch is reviewed once). A failure only changes
+    the batch's learning status; it never touches orders or limits."""
+    with _LEARNING_LOCK:
+        last = _LEARNING_INFLIGHT.get(batch_number)
+        if last is not None and time.monotonic() - last < LEARNING_RETRY_SECONDS:
+            return False
+        _LEARNING_INFLIGHT[batch_number] = time.monotonic()
     def worker():
         if not (GITHUB_TOKEN and GITHUB_REPOSITORY):
-            BATCH.set_learning("pending", "no GitHub token: the next scheduled/manual learning cycle will review it")
+            BATCH.set_learning_for(batch_number, "pending", "no GitHub token: the next scheduled/manual learning cycle will review it")
             return
         try:
             response = requests.post(
@@ -1033,12 +1048,30 @@ def _dispatch_learning(batch_number):
                          "X-GitHub-Api-Version": "2022-11-28"},
                 json={"ref": GITHUB_REF_NAME}, timeout=10)
             response.raise_for_status()
-            BATCH.set_learning("dispatched", f"loss review of batch {batch_number} started in the cloud")
+            BATCH.set_learning_for(batch_number, "dispatched", f"learning review of batch {batch_number} started in the cloud")
             logging.info("Learning review dispatched for batch %d.", batch_number)
         except Exception as exc:
-            BATCH.set_learning("pending", f"dispatch failed ({str(exc)[:80]}); the 6-hourly learning cycle will review it")
-            logging.warning("Could not dispatch the learning workflow: %s", exc)
+            BATCH.set_learning_for(batch_number, "pending", f"dispatch failed ({str(exc)[:80]}); retrying, the 6-hourly learning cycle is the backup")
+            logging.warning("Could not dispatch the learning workflow for batch %d: %s", batch_number, exc)
     threading.Thread(target=worker, daemon=True, name="learning-dispatch").start()
+    return True
+
+
+def learning_housekeeping():
+    """Dispatch learning for every finished (closed + archived) batch whose review is still outstanding."""
+    now = time.monotonic()
+    for number in BATCH.awaiting_learning():
+        status = BATCH.learning_status_of(number)
+        with _LEARNING_LOCK:
+            last = _LEARNING_INFLIGHT.get(number)
+        if status == "dispatched" and last is not None and now - last >= LEARNING_STALE_SECONDS:
+            BATCH.set_learning_for(number, "pending", "no review seen after the dispatch; asking again")
+            status = "pending"
+        elif status == "dispatched" and last is None:
+            with _LEARNING_LOCK:
+                _LEARNING_INFLIGHT[number] = now      # dispatched before a restart: start the staleness clock now
+        if status == "pending":
+            _dispatch_learning(number)
 
 
 def load_overlay():
@@ -1056,8 +1089,14 @@ def load_overlay():
     threading.Thread(target=worker, daemon=True, name="overlay-loader").start()
 
 
-def refresh_learning_status():
+_LEARNING_STATUS_AT = [0.0]
+
+
+def refresh_learning_status(min_interval=120):
     """Read-only: show finished learning reviews (bot-state learning/batch_reviews/) in the batch history and status."""
+    if not BATCH.awaiting_learning() or time.monotonic() - _LEARNING_STATUS_AT[0] < min_interval:
+        return
+    _LEARNING_STATUS_AT[0] = time.monotonic()
     def worker():
         try:
             for number in BATCH.awaiting_learning():
@@ -1085,8 +1124,7 @@ def batch_housekeeping():
             if not BATCH.current["archived"] and not BATCH.archive_closed():
                 logging.error("Batch %d could not be archived yet; will retry: %s", BATCH.number(), BATCH.error_archive)
             elif not BATCH.current["report_sent"]:
-                if BATCH.current["learning"]["status"] == "pending" and BATCH.current["stop_reason"] == "loss_limit":
-                    _dispatch_learning(BATCH.number())
+                learning_housekeeping()          # archived and persisted: request the review before the report is written
                 if telegram_send(BATCH.build_report()):
                     BATCH.mark_report_sent()
             elif (AUTO_START_REQUESTED and not AUTO_MODE and AUTO_TRADING_ALLOWED and ACCOUNT_MODE == "PRACTICE"
@@ -1098,6 +1136,11 @@ def batch_housekeeping():
                     load_overlay()
     except Exception:
         logging.exception("Batch housekeeping failed; trading stays blocked until the next successful pass.")
+    try:
+        learning_housekeeping()
+        refresh_learning_status()
+    except Exception:
+        logging.exception("Learning housekeeping failed; trading and batch state are unaffected.")
 
 
 def _track_order_result(client, order_id, asset, direction, stake, expiry_minutes, strategy):
