@@ -391,7 +391,8 @@ class BatchManager:
     def can_begin_next(self):
         with self.lock:
             c = self.current
-            return (not self.error and c["status"] == "closed" and c["report_sent"] and c["archived"])
+            return (not self.error and c["status"] == "closed" and c["report_sent"] and c["archived"]
+                    and c.get("learning", {}).get("status") == "reviewed")
 
     def begin_next(self):
         """Start the next numbered batch (fresh counters, history kept). Returns its number or 0."""
