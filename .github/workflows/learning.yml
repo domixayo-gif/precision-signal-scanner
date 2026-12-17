@@ -70,8 +70,8 @@ jobs:
           cp -r learning_state/. ../bot_state/learning/
           # Mark each reviewed batch complete only AFTER the cycle has finished and the
           # resulting overlay/reports have been copied into the persistent bot-state branch.
-          mkdir -p learning/batch_reviews
-          for review in learning/batch_reviews/batch-[0-9][0-9][0-9][0-9].json; do
+          mkdir -p ../bot_state/learning/batch_reviews
+          for review in ../bot_state/learning/batch_reviews/batch-[0-9][0-9][0-9][0-9].json; do
             [ -f "$review" ] || continue
             batch_file="${review%.json}"
             printf '{"completed":true,"batch_review":"%s"}\n' "${review##*/}" > "${batch_file}.complete.json"
