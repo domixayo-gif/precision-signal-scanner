@@ -124,6 +124,18 @@ class SafetyStopTests(unittest.TestCase):
         self.assertEqual(batch.number(), 1)
         self.assertEqual(batch.status(), "closed")
 
+    def test_status_snapshot_reports_batch_and_broker_verified_account_without_secrets(self):
+        import json
+        batch = self._fresh_batch()
+        with mock.patch.object(scanner, "practice_mode_verified", lambda *a, **k: True), mock.patch.object(scanner, "IQ", object()):
+            snap = scanner.build_status()
+        self.assertTrue(snap["practice_verified_by_broker"])
+        self.assertEqual(snap["batch"]["limits"], {"stake": 1.0, "loss": 20.0, "profit": 30.0, "max_trades": 100})
+        self.assertEqual(snap["batch"]["batch"], batch.number())
+        text = json.dumps(snap).lower()
+        for secret in ("password", "token", "cookie", "ssid"):
+            self.assertNotIn(secret, text)
+
     def test_strategy_e_can_never_start_a_batch_or_place_orders(self):
         batch = self._fresh_batch()
         scanner.ACTIVE_STRATEGY = "E"

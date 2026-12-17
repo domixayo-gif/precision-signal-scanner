@@ -1847,7 +1847,8 @@ def build_status():
     """Secret-free snapshot of what the bot is doing (written to the bot-state branch)."""
     return {
         "updated_utc": utc_now().isoformat() if hasattr(utc_now(), "isoformat") else str(utc_now()),
-        "account": ACCOUNT_LABEL, "order_execution": bool(AUTO_TRADING_ALLOWED),
+        "account": ACCOUNT_LABEL, "practice_verified_by_broker": bool(IQ is not None and practice_mode_verified()),
+        "order_execution": bool(AUTO_TRADING_ALLOWED),
         "strategy": ACTIVE_STRATEGY, "auto_mode": bool(AUTO_MODE), "auto_stop_reason": AUTO_STOP_REASON,
         "stake": STAKE, "batch": BATCH.summary(),
         "learned_filter": (OVERLAY or {}).get("version"),
