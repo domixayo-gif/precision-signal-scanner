@@ -330,7 +330,11 @@ def review_strategy(ledger, state_dir, batches, rows, strategy, batch_number, cr
     result["expiry_minutes"] = expiry
     result["executed"] = summarize([t["result"] for t in trades], criteria.payout)
     result["loss_concentrations"] = loss_concentrations(trades, criteria.payout)
-    ledger.append("lesson", {"strategy": strategy, "batch": batch_number, "executed": result["executed"],
+    batch_trades = [t for t in trades if t.get("batch") == batch_number]
+    profit = round(sum(float(t["profit"]) for t in batch_trades if t.get("profit") is not None), 2)
+    result["batch_trades"] = {"n": len(batch_trades), "wins": sum(t["result"] == "win" for t in batch_trades),
+                              "losses": sum(t["result"] == "loss" for t in batch_trades), "actual_profit": profit}
+    ledger.append("lesson", {"strategy": strategy, "batch": batch_number, "executed": result["executed"], "this_batch": result["batch_trades"],
                              "loss_concentrations": result["loss_concentrations"][:5]})
     st = overlay_state(ledger, strategy)
     base_filters = st["promoted"]["filters"] if st["promoted"] else {}
@@ -475,37 +479,65 @@ def monitor_promoted(ledger, state_dir, rows, criteria):
     return events
 
 
+def _next_action(version, reviews, monitored, forward):
+    if any(m["verdict"] == "ROLLED_BACK" for m in monitored):
+        return "A filter was rolled back; E runs on its original rules. New proposals need fresh data before they can be retested."
+    if any(m["verdict"] == "MONITORING" for m in monitored):
+        return "Keep collecting signals; the promoted filter is judged after enough forward signals."
+    if any(f.get("verdict") == "PENDING" for f in forward) or any(r.get("verdict") == "candidate_validated_awaiting_forward_test" for r in reviews):
+        return "Waiting for enough newer signals to forward-test the validated candidate."
+    if any(r.get("verdict") == "insufficient_data" for r in reviews):
+        return "Waiting for more journal signals with outcomes; the strategy stays unchanged."
+    return "Study the next closed batch; the strategy stays on its current version."
+
+
 def write_cycle_report(state_dir, ledger, reviewed, forward, monitored, now):
-    """Plain-language report of one learning cycle (also kept permanently under reports/)."""
+    """Plain-language report of one learning cycle (also kept permanently under reports/). Only real results are shown."""
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
     lines = [f"# Strategy learning cycle {stamp} UTC", ""]
     strategies = sorted({r["payload"].get("strategy") for r in ledger.records("lesson") if r["payload"].get("strategy")})
     if not strategies:
         lines.append("No strategy has enough completed trades to learn from yet. Nothing was changed.")
+    if reviewed:
+        lines.append("Batches reviewed this cycle: " + ", ".join(str(r["batch"]) for r in reviewed))
+    else:
+        lines.append("No new closed batch this cycle (forward tests and monitoring still ran).")
+    lines.append("")
     for strategy in strategies:
         version, history = active_version(ledger, strategy)
-        mine = [r for r in reviewed if any(x.get("strategy") == strategy for x in r["reviews"])]
         lessons = [r["payload"] for r in ledger.records("lesson") if r["payload"].get("strategy") == strategy]
-        lines += [f"## Strategy {strategy} — active version: {version}", ""]
+        mine = [(r, rv) for r in reviewed for rv in r["reviews"] if rv.get("strategy") == strategy]
+        lines += [f"## Strategy {strategy} — current version: {version}", ""]
+        for r, rv in mine:
+            bt = rv.get("batch_trades") or {}
+            lines.append(f"- **Batch {r['batch']}** ({r.get('stop_reason')}): {bt.get('n', 0)} {strategy} trades analysed, "
+                         f"{bt.get('wins', 0)} wins / {bt.get('losses', 0)} losses, actual P/L ${bt.get('actual_profit', 0):+.2f}. Verdict: {rv['verdict']}.")
+            if rv.get("note"):
+                lines.append(f"  - {rv['note']}")
         if lessons:
             ex = lessons[-1]["executed"]
-            lines.append(f"- What it did (latest reviewed batch): {ex.get('n', 0)} settled trades, win rate {ex.get('win_rate')}, expectancy {ex.get('expectancy')}.")
+            lines.append(f"- All {strategy} trades studied so far: {ex.get('n', 0)} settled, win rate {ex.get('win_rate')}, expectancy {ex.get('expectancy')}.")
             for c in lessons[-1]["loss_concentrations"][:3]:
-                lines.append(f"- Weakness seen: {c}")
-        for r in mine:
-            for rv in [x for x in r["reviews"] if x.get("strategy") == strategy]:
-                lines.append(f"- Batch {r['batch']}: {rv['verdict']}. {rv.get('note', '')}")
-                for h in rv.get("hypotheses", []):
-                    lines.append(f"  - Proposed `{h.get('param')}={h.get('value')}` ({h.get('rationale', '')}): tested out-of-sample → {h.get('verdict')}"
-                                 + (f" (failed: {', '.join(h['failed_gates'])})" if h.get("failed_gates") else ""))
+                clear = "statistically clear" if c.get("statistically_clear") else "not yet statistically clear"
+                lines.append(f"- Weakness seen: {c['dimension']} {c['value']} lost {c['losses']} of {c['n']} ({clear}).")
+        for r, rv in mine:
+            for h in rv.get("hypotheses", []):
+                lines.append(f"- Proposed: block {h.get('param')} = {h.get('value')} ({h.get('rationale', '')}). Historical (out-of-sample) test: {h.get('verdict')}"
+                             + (f", failed gates: {', '.join(h['failed_gates'])}" if h.get("failed_gates") else "")
+                             + (f", out-of-sample gain {h['oos_delta_expectancy']}" if h.get("oos_delta_expectancy") is not None else "") + ".")
         for ev in forward:
             if ev.get("strategy") == strategy:
-                lines.append(f"- Forward test of {ev.get('candidate')}: {ev.get('verdict')} {ev.get('reason') or ''}")
+                detail = ev.get("reason") or "; ".join(ev.get("reasons") or []) or f"gain {ev.get('delta_expectancy')}"
+                lines.append(f"- Forward test of candidate {ev.get('candidate')}: {ev.get('verdict')} — {detail}")
         for ev in monitored:
             if ev["strategy"] == strategy:
                 lines.append(f"- Monitoring promoted filter {ev['candidate']}: {ev['verdict']} — {ev['reason']}")
+        applied = [h for h in history if h["version"] == "promoted"]
+        rolled = [h for h in history if h["version"] == "rolled_back"]
+        lines.append(f"- Applied so far: {len(applied)}; rolled back so far: {len(rolled)}.")
         if len(history) > 1:
             lines.append("- Version history: " + " → ".join(h["version"] for h in history))
+        lines.append(f"- **Next learning action:** {_next_action(version, [rv for _, rv in mine], [m for m in monitored if m['strategy'] == strategy], [f for f in forward if f.get('strategy') == strategy])}")
         lines.append("")
     lines += ["Learning can only BLOCK signals. It cannot change the $1 stake, $20 loss limit, $30 profit target, 100-trade cap, PRACTICE-only rule, expiry or entry conditions.",
               f"Ledger head: {ledger.head()}"]
@@ -544,7 +576,7 @@ def review_pending_batches(state_dir, batches_dir, journal_patterns, repo_dir=".
     for batch in batches:
         number = int(batch.get("batch", 0))
         path = os.path.join(reviews, f"batch-{number:04d}.json")
-        if not batch.get("stop_reason") or os.path.exists(path):      # still running, or already reviewed
+        if batch.get("status") != "closed" or not batch.get("stop_reason") or os.path.exists(path):   # unfinished, or already reviewed
             continue
         per_strategy = defaultdict(int)
         for t in batch.get("trades", []):

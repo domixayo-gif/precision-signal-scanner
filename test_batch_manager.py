@@ -271,14 +271,14 @@ class NextBatchTests(Base):
         for needle in ("BATCH 1", "loss limit", "Accepted trades: 20/100", "Wins:", "BATCH P/L: -$20.00", "Learning analysis: pending"):
             self.assertIn(needle, text)
 
-    def test_profit_batch_records_without_loss_review(self):
+    def test_every_stop_reason_queues_a_learning_review(self):
         m = self.make()
         for n in range(60):
             if self.trade(m, n, 0.83):
                 break
         closed = m.finalize()
         self.assertEqual(closed["stop_reason"], "profit_target")
-        self.assertEqual(closed["learning"]["status"], "recorded_only")
+        self.assertEqual(closed["learning"]["status"], "pending")
 
 
 if __name__ == "__main__":

@@ -316,9 +316,7 @@ class BatchManager:
             if not self.ready_to_finalize():
                 return None
             c["status"], c["ended_at"] = "closed", _now_iso(self.clock())
-            c["learning"] = {"status": "pending" if c["stop_reason"] == "loss_limit" else "recorded_only",
-                             "detail": ("waiting for the loss-limit review" if c["stop_reason"] == "loss_limit"
-                                        else "results recorded; the full loss review runs only after a loss-limit stop")}
+            c["learning"] = {"status": "pending", "detail": f"waiting for the learning review ({c['stop_reason']})"}
             self._save_locked()
             return json.loads(json.dumps(c))
 
@@ -372,11 +370,21 @@ class BatchManager:
                     return self._save_locked()
             return False
 
+    def learning_status_of(self, number):
+        with self.lock:
+            if self.current["batch"] == number:
+                return self.current["learning"]["status"]
+            for entry in self.state["history"]:
+                if entry["batch"] == number:
+                    return entry["learning"]["status"]
+            return None
+
     def awaiting_learning(self):
         """Batch numbers whose loss review has been requested but not yet seen."""
         with self.lock:
             out = [e["batch"] for e in self.state["history"] if e["learning"]["status"] in ("pending", "dispatched")]
-            if self.current["status"] == "closed" and self.current["learning"]["status"] in ("pending", "dispatched"):
+            if (self.current["status"] == "closed" and self.current["archived"]
+                    and self.current["learning"]["status"] in ("pending", "dispatched")):
                 out.append(self.current["batch"])
             return out
 
