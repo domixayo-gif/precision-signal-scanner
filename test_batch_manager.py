@@ -237,12 +237,25 @@ class NextBatchTests(Base):
         self.assertTrue(m.archive_closed())
         self.assertEqual(m.begin_next(), 0)            # report still not sent
         m.mark_report_sent()
+        self.assertEqual(m.begin_next(), 0)             # learning review must finish before next batch
+        m.set_learning("reviewed", "no_change")
         self.assertEqual(m.begin_next(), 2)
         self.assertEqual(archived[0][0], 1)
         self.assertEqual(archived[0][1]["stop_reason"], "loss_limit")
         s = m.summary()
         self.assertEqual((s["batch"], s["accepted"], s["net"], s["status"]), (2, 0, 0.0, "running"))
         self.assertEqual(m.state["history"][0]["batch"], 1)
+
+    def test_next_batch_waits_until_learning_is_reviewed(self):
+        m = self.make(archive=lambda number, record: None)
+        self.lose_batch(m)
+        m.finalize()
+        m.archive_closed()
+        m.mark_report_sent()
+        self.assertEqual(m.begin_next(), 0)
+        self.assertEqual(m.current["status"], "closed")
+        m.set_learning("reviewed", "no_change")
+        self.assertEqual(m.begin_next(), 2)
 
     def test_failed_archive_blocks_next_batch(self):
         def boom(number, record):
