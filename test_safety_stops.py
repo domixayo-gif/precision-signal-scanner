@@ -51,21 +51,21 @@ class SafetyStopTests(unittest.TestCase):
         self.assertTrue(scanner.AUTO_START_REQUESTED)
 
     def test_owner_defaults(self):
-        self.assertEqual(scanner.RUN_PROFIT_TARGET, 10.0)
+        self.assertEqual(scanner.RUN_PROFIT_TARGET, 30.0)
         self.assertEqual(scanner.MAX_TRADES_PER_AUTO_SESSION, 50)
-        self.assertEqual(scanner.ACCOUNT.daily_loss_limit, 10.0)
+        self.assertEqual(scanner.ACCOUNT.daily_loss_limit, 20.0)
         self.assertEqual(scanner.STAKE, 1.0)
 
     def test_profit_stop_and_daily_loss_stop_shut_auto_down_for_good(self):
         import tempfile
         from risk_limits import DailyLossTracker
         self.start_auto()
-        scanner.SESSION_LEDGER.record_accepted(1, 1.0, "E"); scanner.SESSION_LEDGER.record_result(1, 10.0)
+        scanner.SESSION_LEDGER.record_accepted(1, 1.0, "E"); scanner.SESSION_LEDGER.record_result(1, 30.0)
         scanner._handle_cap_and_target()
         self.assertFalse(scanner.AUTO_MODE); self.assertFalse(scanner.AUTO_START_REQUESTED)
         self.start_auto()
-        tracker = DailyLossTracker(os.path.join(tempfile.mkdtemp(), "d.json"), 10)
-        tracker.record(-10)
+        tracker = DailyLossTracker(os.path.join(tempfile.mkdtemp(), "d.json"), 20)
+        tracker.record(-20)
         with mock.patch.object(scanner, "DAILY", tracker):
             scanner._handle_cap_and_target()
         self.assertFalse(scanner.AUTO_MODE); self.assertFalse(scanner.AUTO_START_REQUESTED)
