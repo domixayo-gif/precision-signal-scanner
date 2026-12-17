@@ -14,7 +14,9 @@ from dataclasses import dataclass, field
 
 CONFIRM_PHRASE = "I-AUTHORIZE-REAL-MONEY-TRADING"
 DEFAULT_STAKE = 1.0
-DEFAULT_DAILY_LOSS_LIMIT = 10.0   # owner's initial limit; override with DAILY_LOSS_LIMIT (0 = off, PRACTICE only)
+DEFAULT_DAILY_LOSS_LIMIT = 20.0   # owner's limit; override with DAILY_LOSS_LIMIT (0 = off, PRACTICE only)
+DEFAULT_DAILY_PROFIT_TARGET = 30.0  # stop trading for the UTC day once confirmed net profit reaches this
+DEFAULT_MAX_TRADES_PER_DAY = 200    # accepted orders per UTC day
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,8 @@ class AccountConfig:
     stake: float = DEFAULT_STAKE
     max_stake: float = 0.0
     daily_loss_limit: float = 0.0     # 0 = off (allowed in PRACTICE only)
+    daily_profit_target: float = DEFAULT_DAILY_PROFIT_TARGET
+    max_trades_per_day: int = DEFAULT_MAX_TRADES_PER_DAY
     warnings: tuple = field(default_factory=tuple)
 
     @property
@@ -63,13 +67,29 @@ def load_account_config(env):
         else:
             daily_limit, explicit_daily = parsed, True
     max_stake = _positive_float(env.get("LIVE_MAX_STAKE")) or 0.0
+    profit_target = DEFAULT_DAILY_PROFIT_TARGET
+    raw_target = str(env.get("DAILY_PROFIT_TARGET", "")).strip()
+    if raw_target:
+        parsed = _positive_float(raw_target)
+        if parsed is None:
+            warnings.append("DAILY_PROFIT_TARGET is invalid; using the default.")
+        else:
+            profit_target = parsed
+    max_trades = DEFAULT_MAX_TRADES_PER_DAY
+    raw_trades = str(env.get("MAX_TRADES_PER_DAY", "")).strip()
+    if raw_trades:
+        parsed = _positive_float(raw_trades)
+        if parsed is None or parsed != int(parsed):
+            warnings.append("MAX_TRADES_PER_DAY is invalid; using the default.")
+        else:
+            max_trades = int(parsed)
 
     requested = str(env.get("ACCOUNT_MODE", "PRACTICE")).strip().upper() or "PRACTICE"
     if requested not in ("PRACTICE", "REAL"):
         warnings.append(f"ACCOUNT_MODE '{requested}' is not recognised; staying on PRACTICE.")
         requested = "PRACTICE"
     if requested == "PRACTICE":
-        return AccountConfig("PRACTICE", stake, max_stake, daily_limit, tuple(warnings))
+        return AccountConfig("PRACTICE", stake, max_stake, daily_limit, profit_target, max_trades, tuple(warnings))
 
     missing = []
     if str(env.get("LIVE_TRADING_CONFIRM", "")).strip() != CONFIRM_PHRASE:
@@ -84,8 +104,8 @@ def load_account_config(env):
         missing.append("DAILY_LOSS_LIMIT must be set explicitly to a positive amount")
     if missing:
         warnings.append("REAL mode requested but NOT enabled (staying on PRACTICE): " + "; ".join(missing) + ".")
-        return AccountConfig("PRACTICE", stake, max_stake, daily_limit, tuple(warnings))
-    return AccountConfig("REAL", stake, max_stake, daily_limit, tuple(warnings))
+        return AccountConfig("PRACTICE", stake, max_stake, daily_limit, profit_target, max_trades, tuple(warnings))
+    return AccountConfig("REAL", stake, max_stake, daily_limit, profit_target, max_trades, tuple(warnings))
 
 
 def mode_matches(expected, reported):

@@ -4,13 +4,13 @@ The learning loop can only produce *signal parameters*. It cannot touch executio
  1. validate_params(): a strict whitelist with ranges. Anything unknown (stake, martingale, account, limit, cap ...) is refused.
  2. INVARIANTS + verify_scanner_invariants(): the owner's execution limits are asserted against the real scanner source,
     and the engine refuses to run a cycle if they have drifted.
- 3. SessionSimulator: every simulated session obeys the same $1 stake / $10 loss / $10 profit stop / 50-trade cap, no martingale.
+ 3. SessionSimulator: every simulated session obeys the same $1 stake / $20 loss / $30 profit stop / 200-trade cap, no martingale.
 """
 import os
 import re
 from dataclasses import dataclass
 
-INVARIANTS = {"stake": 1.0, "daily_loss_limit": 10.0, "profit_stop": 10.0, "trade_cap": 50,
+INVARIANTS = {"stake": 1.0, "daily_loss_limit": 20.0, "profit_stop": 30.0, "trade_cap": 200,
               "martingale": False, "real_money": False}
 
 
@@ -76,6 +76,46 @@ def validate_params(params):
     return out
 
 
+LIVE_FILTER_SPEC = {"blocked_regimes": list, "blocked_hours_utc": list, "blocked_assets": list, "min_confidence": float}
+
+
+def validate_live_filters(params):
+    """Whitelist for the live-strategy filters the learning system may change. Restrictive filters only."""
+    if not isinstance(params, dict):
+        raise SafetyViolation("filters must be a dict")
+    out = {}
+    for key, value in params.items():
+        if key not in LIVE_FILTER_SPEC:
+            reason = "forbidden" if any(f in str(key).lower() for f in FORBIDDEN_FRAGMENTS) else "unknown"
+            raise SafetyViolation(f"{reason} filter '{key}': the learning system may only restrict signals")
+        if key == "min_confidence":
+            if isinstance(value, bool):
+                raise SafetyViolation("min_confidence must be a number")
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                raise SafetyViolation("min_confidence must be a number")
+            if not (value == value and 0.0 <= value <= 0.8):
+                raise SafetyViolation("min_confidence must be between 0 and 0.8")
+            out[key] = round(value, 3)
+            continue
+        if not isinstance(value, (list, tuple)):
+            raise SafetyViolation(f"'{key}' must be a list")
+        if key == "blocked_hours_utc":
+            items = sorted({int(v) for v in value})
+            if any(h < 0 or h > 23 for h in items) or len(items) > 8:
+                raise SafetyViolation("blocked_hours_utc: hours 0..23, at most 8")
+        else:
+            items = sorted({str(v)[:40] for v in value})
+            if len(items) > 12:
+                raise SafetyViolation(f"'{key}' is too long (max 12)")
+        out[key] = items
+    for key in ("blocked_regimes", "blocked_hours_utc", "blocked_assets"):
+        out.setdefault(key, [])
+    out.setdefault("min_confidence", 0.0)
+    return out
+
+
 def verify_scanner_invariants(repo_dir):
     """Check the owner's limits in the real source. Returns a list of problems (empty = intact)."""
     problems = []
@@ -91,9 +131,12 @@ def verify_scanner_invariants(repo_dir):
     account, scanner = read("account_mode.py"), read("scanner.py")
     checks = [
         (account, r"DEFAULT_STAKE\s*=\s*1\.0\b", "fixed stake default is no longer $1"),
-        (account, r"DEFAULT_DAILY_LOSS_LIMIT\s*=\s*10\.0\b", "daily loss limit default is no longer $10"),
-        (scanner, r'"MAX_TRADES_PER_AUTO_SESSION",\s*"50"', "trade cap default is no longer 50"),
-        (scanner, r'"RUN_PROFIT_TARGET",\s*"10"', "profit stop default is no longer $10"),
+        (account, r"DEFAULT_DAILY_LOSS_LIMIT\s*=\s*20\.0\b", "daily loss limit default is no longer $20"),
+        (account, r"DEFAULT_DAILY_PROFIT_TARGET\s*=\s*30\.0\b", "daily profit target default is no longer $30"),
+        (account, r"DEFAULT_MAX_TRADES_PER_DAY\s*=\s*200\b", "daily trade cap default is no longer 200"),
+        (account, r'ACCOUNT_MODE",\s*"PRACTICE"', "account mode default is no longer PRACTICE"),
+        (scanner, r"profit_target=ACCOUNT\.daily_profit_target,\s*max_trades=ACCOUNT\.max_trades_per_day", "scanner no longer enforces the daily profit target and trade cap"),
+        (scanner, r"DAILY\.reserve_trade\(\)", "scanner no longer reserves each trade against the daily cap"),
         (scanner, r"order_stake\s*=\s*STAKE", "order stake is no longer the fixed STAKE"),
     ]
     for source, pattern, message in checks:

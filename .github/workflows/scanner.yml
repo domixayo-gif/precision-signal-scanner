@@ -6,6 +6,12 @@ on:
     branches: [main]
     paths:
       - "scanner.py"
+      - "learned_filters.py"
+      - "risk_limits.py"
+      - "account_mode.py"
+      - "learning/**"
+      - "test_daily_risk.py"
+      - "test_live_learning.py"
       - "market_conditions.py"
       - "expiry_policy.py"
       - "trade_stats.py"
@@ -44,6 +50,12 @@ on:
     branches: [main]
     paths:
       - "scanner.py"
+      - "learned_filters.py"
+      - "risk_limits.py"
+      - "account_mode.py"
+      - "learning/**"
+      - "test_daily_risk.py"
+      - "test_live_learning.py"
       - "market_conditions.py"
       - "expiry_policy.py"
       - "trade_stats.py"
@@ -108,8 +120,8 @@ jobs:
 
       - name: Check scanner
         run: |
-          python -m py_compile scanner.py zscore_strategy.py google_drive_upload.py session_reporting.py asset_execution.py breakout_retest_filter.py trend_filter.py execution_guard.py broker_results.py order_expiry.py momentum_strategy.py ema_strategy.py fusion_strategy.py order_tracking.py runtime_safety.py supervisor.py account_mode.py risk_limits.py remote_state.py market_conditions.py expiry_policy.py trade_stats.py signal_journal.py backtest.py fetch_history.py
-          python -m unittest test_asset_execution test_breakout_retest_filter test_trend_filter test_execution_guard test_broker_results test_zscore_strategy test_google_drive_upload test_order_expiry test_order_tracking test_runtime_safety test_account_mode test_execution_flow test_scan_candle_counts test_safety_stops test_remote_state test_adaptive_expiry test_momentum_strategy test_ema_strategy test_fusion_strategy test_session_reporting -v
+          python -m py_compile scanner.py learned_filters.py zscore_strategy.py google_drive_upload.py session_reporting.py asset_execution.py breakout_retest_filter.py trend_filter.py execution_guard.py broker_results.py order_expiry.py momentum_strategy.py ema_strategy.py fusion_strategy.py order_tracking.py runtime_safety.py supervisor.py account_mode.py risk_limits.py remote_state.py market_conditions.py expiry_policy.py trade_stats.py signal_journal.py backtest.py fetch_history.py
+          python -m unittest test_asset_execution test_breakout_retest_filter test_trend_filter test_execution_guard test_broker_results test_zscore_strategy test_google_drive_upload test_order_expiry test_order_tracking test_runtime_safety test_account_mode test_execution_flow test_scan_candle_counts test_safety_stops test_remote_state test_adaptive_expiry test_momentum_strategy test_ema_strategy test_fusion_strategy test_session_reporting test_daily_risk test_live_learning test_learning -v
 
       - name: Cancel older scanner workflow instances
         if: github.event_name != 'pull_request'

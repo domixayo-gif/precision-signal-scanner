@@ -18,7 +18,7 @@ def render(r, ledger):
         return "\n".join(L + [f"**CYCLE ABORTED:** {r['aborted']}"])
     ok, prob = ledger.verify()
     L += [f"- Ledger: {'intact' if ok else 'BROKEN: ' + prob} (head `{r['ledger_head'][:16]}`)",
-          f"- Safety invariants held: $1 fixed stake, $10 daily loss limit, $10 profit stop, 50-trade cap, no martingale, no real money.",
+          f"- Safety invariants held: $1 fixed stake, $20 daily loss limit, $30 profit stop, 200-trade cap, no martingale, no real money.",
           f"- Memory: {r['counts']['signals']} signals, {r['counts']['outcomes']} outcomes, {r['counts']['live_trades']} live trades "
           f"({r['new_live_signals']} new live signals this cycle, {r['restored_signals']} restored from the mirror)",
           f"- Baseline: `{r['baseline_id']}` ({r['baseline_status']})", ""]
@@ -43,7 +43,7 @@ def render(r, ledger):
     else:
         L += ["## Data", "", "No candle history found yet. Run `python fetch_history.py` (read-only) so research can start.", ""]
     if "live_E" in r:
-        L += ["## Live signal record (Strategy E, 5-minute shadow outcomes)", "", f"- {_sum_line(r['live_E']['summary'])}",
+        L += ["## Live signal record (retired z-score strategy, historical)", "", f"- {_sum_line(r['live_E']['summary'])}",
               f"- Status {r['live_E']['status']}; deterioration {r['live_E_deterioration']['status']}", ""]
     a = r.get("analysis") or {}
     if a.get("losing_buckets") or a.get("threshold_leads"):
@@ -67,6 +67,29 @@ def render(r, ledger):
         L.append("")
     for fw in r["forward"]:
         L.append(f"- Forward test `{fw['version']}`: {fw['verdict']} {fw.get('reason', '') or '; '.join(fw.get('reasons', []))}")
+    return "\n".join(L) + "\n"
+
+
+def render_live(live):
+    """Section for the live strategies (B, M, F): what the filters are, what was tested, what was promoted or rolled back."""
+    L = ["## Live strategies (B, M, F): learned filters", "",
+         "Filters can only REMOVE signals. Each change is one element, judged out-of-sample, forward-tested, and rolled back automatically if it deteriorates.", ""]
+    for strat, res in sorted(live.items()):
+        if res.get("aborted"):
+            L.append(f"- **{strat}**: ABORTED {res['aborted']}")
+            continue
+        b = res.get("baseline", {})
+        L.append(f"- **{strat}**: {res.get('signals', 0)} journalled signals; baseline `{b.get('id')}`; "
+                 + (_sum_line(b["summary"]) if b.get("summary") else ""))
+        if res.get("note"):
+            L.append(f"  - {res['note']}")
+        for ev in res.get("events", []):
+            L.append(f"  - EVENT: {ev}")
+        for e in res.get("experiments", []):
+            L.append(f"  - {e.get('hypothesis') or e.get('forward')}: {e['verdict']} (kept {e['n_kept']}, removed {e['n_removed']}, gain {e['delta']:+.3f}, p={e['p']})"
+                     + (f"; failed: {', '.join(e['failed'])}" if e.get("failed") else ""))
+        if res.get("monitor", {}).get("rollback"):
+            L.append(f"  - ROLLBACK: {'; '.join(res['monitor']['reasons'])}")
     return "\n".join(L) + "\n"
 
 

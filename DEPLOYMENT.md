@@ -9,7 +9,7 @@
 - An order request that gets no answer within 12 s is NOT forgotten: the pair stays reserved, a late reply is
   tracked, and otherwise the broker history is checked after expiry. If nothing matches it is reported as
   "ORDER UNKNOWN" and excluded from P/L (never guessed).
-- Safety stops (daily loss limit $10, +$10 run profit stop, 50-trade cap, repeated timeouts, account-mode or balance problems) switch AUTO OFF and the OFF state is saved. AUTO is never resumed automatically afterwards; only your START AUTO restarts it. Only a temporary connection drop resumes by itself.
+- Safety stops (daily loss limit $20, +$30 daily profit stop, 200-trade daily cap (all persisted per UTC day and latched: a restart cannot reset them), repeated timeouts, account-mode or balance problems) switch AUTO OFF and the OFF state is saved. AUTO is never resumed automatically afterwards; only your START AUTO restarts it. Only a temporary connection drop resumes by itself.
 - AUTO state is also saved to `STATE_DIR/auto_mode.json`, so a VPS without a GitHub token keeps it across restarts.
 
 ## Environment variables

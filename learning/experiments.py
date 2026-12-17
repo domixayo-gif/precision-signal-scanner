@@ -53,7 +53,7 @@ def _daily(trades_, payout):
 
 
 def sessions(trades_, payout):
-    """Replay each UTC day through the owner's execution stops ($1 stake, -$10 / +$10 stops, 50-trade cap, no martingale)."""
+    """Replay each UTC day through the owner's execution stops ($1 stake, -$20 / +$30 stops, 200-trade cap, no martingale)."""
     sim = SessionSimulator(payout)
     days = defaultdict(list)
     for t in sorted(trades_, key=lambda t: t["ts"]):

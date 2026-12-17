@@ -11,7 +11,8 @@ class ConfigTests(unittest.TestCase):
     def test_default_is_practice(self):
         cfg = load_account_config({})
         self.assertEqual((cfg.mode, cfg.stake, cfg.is_real), ("PRACTICE", 1.0, False))
-        self.assertEqual(cfg.daily_loss_limit, 10.0)   # owner's initial $10 daily loss limit
+        self.assertEqual(cfg.daily_loss_limit, 20.0)   # owner's $20 daily loss limit
+        self.assertEqual((cfg.daily_profit_target, cfg.max_trades_per_day), (30.0, 200))
 
     def test_default_daily_limit_does_not_authorize_real(self):
         env = {k: v for k, v in FULL_REAL.items() if k != "DAILY_LOSS_LIMIT"}

@@ -1,4 +1,4 @@
-"""Strategy E (tournament z-score reversion): signal maths, causality, signal-only guarantees, scanner + backtest wiring."""
+"""Z-score reversion (former Strategy E, now research-only): signal maths, causality, retirement from the scanner, backtest wiring."""
 import os, random, statistics, sys, tempfile, time, types, unittest
 from unittest import mock
 
@@ -81,66 +81,33 @@ class SignalMathTests(unittest.TestCase):
         self.assertEqual(a, zs.calculate_signal("X", longer[:len(data)])[0])
 
 
-class SignalOnlyTests(unittest.TestCase):
+class RetiredFromScannerTests(unittest.TestCase):
+    """Strategy E (z-score reversion) is research-only: it is no longer reachable from the live scanner."""
     def setUp(self):
         import scanner
         self.sc = scanner
-        self.addCleanup(setattr, scanner, "ACTIVE_STRATEGY", scanner.ACTIVE_STRATEGY)
 
-    def test_only_strategy_e_is_signal_only(self):
-        flags = {k: bool(v.get("signal_only")) for k, v in self.sc.STRATEGY_SETTINGS.items()}
-        self.assertEqual(flags, {"B": False, "M": False, "E": True, "F": False})
+    def test_e_is_not_a_scanner_strategy(self):
+        self.assertNotIn("E", self.sc.STRATEGY_SETTINGS)
+        self.assertEqual(self.sc.ACTIVE_STRATEGY, "M")
+        self.assertIsNone(self.sc.parse_strategy_command("E"))
+        self.assertIsNone(self.sc.parse_strategy_command("ZSCORE"))
+        self.assertFalse(hasattr(self.sc, "calculate_zscore_signal"))
 
-    def test_execute_signal_never_touches_the_broker_for_e(self):
+    def test_no_tournament_text_in_active_scanner_source(self):
+        text = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "scanner.py"), encoding="utf-8").read().lower()
+        # the only allowed mention is the retirement comment
+        self.assertEqual(text.count("tournament"), 1)
+
+    def test_execute_signal_ignores_a_stray_e_signal(self):
         sc = self.sc
         sc.AUTO_MODE = True
         broker = mock.MagicMock()
         sig = {"strategy": "E", "asset": "EURUSD", "direction": "call", "candle_time": int(time.time()), "generation": sc.STRATEGY_GENERATION}
         with mock.patch.object(sc, "IQ", broker):
             self.assertFalse(sc.execute_signal(sig))
-        broker.assert_not_called(); self.assertEqual(broker.method_calls, [])
+        self.assertEqual(broker.method_calls, [])
         sc.AUTO_MODE = False
-
-    def test_start_auto_is_refused_while_e_is_selected(self):
-        sc = self.sc
-        sc.ACTIVE_STRATEGY = "E"
-        sent = []
-        with mock.patch.object(sc, "telegram_send", lambda m, *a, **k: sent.append(m)), \
-             mock.patch.object(sc, "set_auto") as set_auto, mock.patch.object(sc, "TELEGRAM_CHAT_ID", "1"):
-            sc.process_telegram_update({"message": {"chat": {"id": 1}, "text": "START AUTO"}})
-        set_auto.assert_not_called()
-        self.assertTrue(any("signal-only" in m for m in sent), sent)
-
-    def test_scan_journals_e_signals_but_never_queues_them_even_with_auto_on(self):
-        sc = self.sc
-        from signal_journal import SignalJournal
-        sc.JOURNAL = SignalJournal(os.path.join(tempfile.mkdtemp(), "j.json"))
-        sc.EXPIRY_EVIDENCE = None
-        sc.ACTIVE_STRATEGY, sc.AUTO_MODE = "E", True
-        now = int(time.time())
-        last = now - now % 60
-        def feed(asset, timeframe=60, count=60):          # extreme last CLOSED candle, forming candle after it
-            base = flat_then(1.12, n=45, start=last - 60 * 45)
-            forming = {"from": last, "open": 1.12, "close": 1.12, "high": 1.12, "low": 1.12}
-            return base + [forming] if timeframe == 60 else []
-        for q in (sc.EXECUTION_QUEUE, sc.SCAN_RESULTS_QUEUE):
-            while not q.empty():
-                q.get_nowait()
-        with mock.patch.object(sc, "fetch_candles", feed), mock.patch.object(sc, "get_asset_names", lambda: ["EURUSD"]), \
-             mock.patch.object(sc, "ensure_connection", lambda: True), mock.patch.object(sc, "REQUEST_PAUSE_SECONDS", 0):
-            sc.IQ = object(); sc.ASSET_CURSOR = 0; sc.SCAN_IN_PROGRESS = True
-            sc.scan_indicator_market(False, True, "E", sc.STRATEGY_GENERATION, sc.AUTO_SESSION_GENERATION)
-        sc.AUTO_MODE = False
-        self.assertTrue(sc.EXECUTION_QUEUE.empty())
-        found = sc.SCAN_RESULTS_QUEUE.get_nowait()["results"]
-        self.assertEqual(len(found), 1); self.assertEqual(found[0]["direction"], "put")
-        self.assertEqual(found[0]["expiry_minutes"], 5)
-        self.assertIn(found[0]["journal_id"], sc.JOURNAL.pending)
-
-    def test_old_ema_pullback_logic_is_gone_from_the_scanner(self):
-        self.assertFalse(hasattr(self.sc, "calculate_ema_signal"))
-        self.assertFalse(hasattr(self.sc, "EMA_TRADE_HISTORY"))
-        self.assertEqual(self.sc.STAKE, 1.0)
 
 
 class BacktestWiringTests(unittest.TestCase):

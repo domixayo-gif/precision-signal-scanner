@@ -82,6 +82,14 @@ class SignalJournal:
             json.dump(data, handle, separators=(",", ":"))
         os.replace(tmp, self.path)
 
+    def tag(self, jid, **fields):
+        """Attach extra facts (e.g. which learned filter blocked it) to a journalled signal."""
+        with self._lock:
+            row = self.pending.get(jid) or next((r for r in reversed(self.rows) if r.get("id") == jid), None)
+            if row is not None and jid:
+                row.update(fields)
+                self.dirty = True
+
     # ---------- recording ----------
     def record_signal(self, signal, conditions, decision, confidence, entry_price, analysis_timeframe, now=None):
         """Register a signal found by the scanner. Returns the journal id."""

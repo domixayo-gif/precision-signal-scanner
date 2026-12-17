@@ -362,24 +362,24 @@ class ScanPipelineTests(unittest.TestCase):
         from test_scan_candle_counts import broker_like_candles
         sc.EXPIRY_EVIDENCE = None
         sc.JOURNAL = SignalJournal(os.path.join(tempfile.mkdtemp(), "j.json"))
-        sc.ACTIVE_STRATEGY = "E"
+        sc.ACTIVE_STRATEGY = "M"
         def fake_signal(asset, closed, secs, closed_5m=None):
             return {"asset": asset, "direction": "call", "candle_time": int(closed[-1]["from"]) + 60}, ""
         while not sc.SCAN_RESULTS_QUEUE.empty():
             sc.SCAN_RESULTS_QUEUE.get_nowait()
         with mock.patch.object(sc, "fetch_candles", broker_like_candles), \
-             mock.patch.object(sc, "calculate_zscore_signal", fake_signal), \
+             mock.patch.object(sc, "calculate_momentum_signal", fake_signal), \
              mock.patch.object(sc, "get_asset_names", lambda: ["EURUSD"]), \
              mock.patch.object(sc, "ensure_connection", lambda: True), \
              mock.patch.object(sc, "REQUEST_PAUSE_SECONDS", 0):
             sc.IQ = object(); sc.ASSET_CURSOR = 0; sc.SCAN_IN_PROGRESS = True
-            sc.scan_indicator_market(False, False, "E", sc.STRATEGY_GENERATION)
+            sc.scan_indicator_market(False, False, "M", sc.STRATEGY_GENERATION)
         result = sc.SCAN_RESULTS_QUEUE.get_nowait()["results"]
         self.assertEqual(len(result), 1)
-        self.assertEqual(result[0]["expiry_minutes"], 5)          # strategy E default; unchanged without evidence
+        self.assertEqual(result[0]["expiry_minutes"], 1)          # strategy M default; unchanged without evidence
         self.assertIn(result[0]["journal_id"], sc.JOURNAL.pending)
         row = sc.JOURNAL.pending[result[0]["journal_id"]]
-        self.assertEqual((row["strategy"], row["analysis_timeframe"], row["expiry_chosen"]), ("E", "1m+5m", 5))
+        self.assertEqual((row["strategy"], row["analysis_timeframe"], row["expiry_chosen"]), ("M", "1m", 1))
         self.assertEqual(sc.STAKE, 1.0)
 
 
