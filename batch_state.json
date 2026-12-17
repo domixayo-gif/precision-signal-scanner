@@ -1,0 +1,1 @@
+{"schema":1,"instance":"run-50067142305-01ebb995","seq":1,"current":{"batch":1,"status":"running","stop_reason":"","started_at":"2026-12-17T13:45:32Z","ended_at":"","net":0.0,"wins":0,"losses":0,"draws":0,"unverified":0,"trades":[],"report_sent":false,"archived":false,"learning":{"status":"not_started","detail":""}},"history":[]}
