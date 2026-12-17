@@ -1865,9 +1865,23 @@ def process_telegram_update(update):
                 if BATCH.status() == "closing":
                     telegram_send(f"⏳ Batch {BATCH.number()} is still settling its open trades. Send START AUTO again after its report.")
                     return
-                if BATCH.status() == "closed" and not BATCH.begin_next():
-                    telegram_send(f"⏳ Batch {BATCH.number()} is closed but its report/archive is not finished yet. Try again in a minute.")
-                    return
+                if BATCH.status() == "closed":
+                    learning_status = BATCH.learning_status_of(BATCH.number())
+                    if learning_status != "reviewed":
+                        telegram_send(f"⏳ Batch {BATCH.number()} is closed. The learning review must finish before the next batch can start (status: {learning_status}).")
+                        return
+                    store = _remote_store("learning/overlay.json")
+                    if store is None:
+                        telegram_send("⏳ Cannot start the next batch: the learning overlay store is unavailable.")
+                        return
+                    try:
+                        OVERLAY = strategy_overlay.parse_overlay(store.load(), ACTIVE_STRATEGY)
+                    except Exception as exc:
+                        telegram_send(f"⏳ Cannot start the next batch: learning overlay could not be loaded ({str(exc)[:120]}).")
+                        return
+                    if not BATCH.begin_next():
+                        telegram_send("⏳ The previous batch is not ready to advance. Check its report, archive and learning status.")
+                        return
                 if not set_auto(True, "Manual START AUTO command"):
                     telegram_send("⏳ Previous AUTO session is still waiting for its broker result/report. Please wait before starting another session.")
                     return
