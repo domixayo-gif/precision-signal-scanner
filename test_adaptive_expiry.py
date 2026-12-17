@@ -80,48 +80,48 @@ def obs(strategy, expiry, n, win_rate, regime="fast|clean", t0=0, seed=0):
 class EvidenceGateTests(unittest.TestCase):
     def test_no_evidence_or_bad_evidence_keeps_default(self):
         for ev in (None, {}, {"schema": 2}):
-            d = expiry_policy.decide_expiry("F", {"regime": "fast|clean"}, ev)
+            d = expiry_policy.decide_expiry("E", {"regime": "fast|clean"}, ev)
             self.assertEqual((d.expiry, d.avoid, d.source), (2, False, "default"))
         self.assertEqual(expiry_policy.decide_expiry("M", {}, None).expiry, 1)
 
     def test_stale_evidence_is_ignored(self):
-        ev = {"schema": 1, "generated_ts": 1000, "strategies": {"F": {"selection": {"*": {"expiry": 3}}}}}
-        self.assertEqual(expiry_policy.decide_expiry("F", {}, ev, now=1000 + 90 * 86400).expiry, 2)
-        self.assertEqual(expiry_policy.decide_expiry("F", {}, ev, now=1000 + 86400).expiry, 3)
+        ev = {"schema": 1, "generated_ts": 1000, "strategies": {"E": {"selection": {"*": {"expiry": 3}}}}}
+        self.assertEqual(expiry_policy.decide_expiry("E", {}, ev, now=1000 + 90 * 86400).expiry, 2)
+        self.assertEqual(expiry_policy.decide_expiry("E", {}, ev, now=1000 + 86400).expiry, 3)
 
     def test_random_data_never_changes_expiry(self):
         rows = []
         for e in (2, 3, 5, 6):
-            rows += obs("F", e, 600, 0.5, seed=1)
+            rows += obs("E", e, 600, 0.5, seed=1)
         ev = expiry_policy.build_evidence(rows)
-        for choice in ev["strategies"]["F"]["selection"].values():
+        for choice in ev["strategies"]["E"]["selection"].values():
             self.assertEqual(choice.get("expiry", 2), 2)
             self.assertFalse(choice.get("avoid"))
 
     def test_real_edge_in_both_periods_is_selected(self):
-        rows = obs("F", 2, 400, 0.50) + obs("F", 3, 400, 0.68) + obs("F", 5, 400, 0.50)
+        rows = obs("E", 2, 400, 0.50) + obs("E", 3, 400, 0.68) + obs("E", 5, 400, 0.50)
         ev = expiry_policy.build_evidence(rows)
-        self.assertEqual(ev["strategies"]["F"]["selection"]["*"]["expiry"], 3)
-        d = expiry_policy.decide_expiry("F", {"regime": "fast|clean"}, ev)
+        self.assertEqual(ev["strategies"]["E"]["selection"]["*"]["expiry"], 3)
+        d = expiry_policy.decide_expiry("E", {"regime": "fast|clean"}, ev)
         self.assertEqual((d.expiry, d.source), (3, "evidence"))
 
     def test_edge_only_in_training_period_is_rejected_as_overfit(self):
-        rows = obs("F", 2, 400, 0.50)
-        good, bad = obs("F", 3, 240, 0.72), obs("F", 3, 160, 0.46, t0=240 * 60)   # 60/40 split by time
+        rows = obs("E", 2, 400, 0.50)
+        good, bad = obs("E", 3, 240, 0.72), obs("E", 3, 160, 0.46, t0=240 * 60)   # 60/40 split by time
         ev = expiry_policy.build_evidence(rows + good + bad)
-        self.assertEqual(ev["strategies"]["F"]["selection"]["*"]["expiry"], 2)
+        self.assertEqual(ev["strategies"]["E"]["selection"]["*"]["expiry"], 2)
 
     def test_too_few_samples_is_rejected(self):
-        rows = obs("F", 2, 60, 0.5) + obs("F", 3, 60, 0.9)
+        rows = obs("E", 2, 60, 0.5) + obs("E", 3, 60, 0.9)
         ev = expiry_policy.build_evidence(rows)
-        self.assertEqual(ev["strategies"]["F"]["selection"]["*"]["expiry"], 2)
+        self.assertEqual(ev["strategies"]["E"]["selection"]["*"]["expiry"], 2)
 
     def test_six_minute_expiry_is_never_tradeable(self):
-        rows = obs("F", 2, 400, 0.5) + obs("F", 6, 400, 0.8)
+        rows = obs("E", 2, 400, 0.5) + obs("E", 6, 400, 0.8)
         ev = expiry_policy.build_evidence(rows)
-        self.assertEqual(ev["strategies"]["F"]["selection"]["*"]["expiry"], 2)
-        forged = {"schema": 1, "generated_ts": time.time(), "strategies": {"F": {"selection": {"*": {"expiry": 6}}}}}
-        self.assertEqual(expiry_policy.decide_expiry("F", {}, forged).expiry, 2)
+        self.assertEqual(ev["strategies"]["E"]["selection"]["*"]["expiry"], 2)
+        forged = {"schema": 1, "generated_ts": time.time(), "strategies": {"E": {"selection": {"*": {"expiry": 6}}}}}
+        self.assertEqual(expiry_policy.decide_expiry("E", {}, forged).expiry, 2)
 
     def test_expiry_outside_the_strategys_tested_range_is_ignored(self):
         forged = {"schema": 1, "generated_ts": time.time(), "strategies": {"M": {"selection": {"*": {"expiry": 5}}}}}
@@ -130,16 +130,16 @@ class EvidenceGateTests(unittest.TestCase):
     def test_confidently_losing_regime_is_avoided_but_strategywide_is_not(self):
         rows = []
         for e in (2, 3, 5):
-            rows += obs("F", e, 300, 0.40, regime="slow|choppy", seed=3)
-            rows += obs("F", e, 300, 0.60, regime="fast|clean", seed=4)
+            rows += obs("E", e, 300, 0.40, regime="slow|choppy", seed=3)
+            rows += obs("E", e, 300, 0.60, regime="fast|clean", seed=4)
         ev = expiry_policy.build_evidence(rows)
-        sel = ev["strategies"]["F"]["selection"]
+        sel = ev["strategies"]["E"]["selection"]
         self.assertTrue(sel["slow|choppy"].get("avoid"))
         self.assertFalse(sel["fast|clean"].get("avoid"))
-        self.assertTrue(expiry_policy.decide_expiry("F", {"regime": "slow|choppy"}, ev).avoid)
-        everything_bad = expiry_policy.build_evidence(sum((obs("F", e, 400, 0.35) for e in (2, 3, 5)), []))
-        self.assertTrue(everything_bad["strategies"]["F"]["selection"]["*"].get("avoid"))
-        self.assertFalse(expiry_policy.decide_expiry("F", {"regime": ""}, everything_bad).avoid)
+        self.assertTrue(expiry_policy.decide_expiry("E", {"regime": "slow|choppy"}, ev).avoid)
+        everything_bad = expiry_policy.build_evidence(sum((obs("E", e, 400, 0.35) for e in (2, 3, 5)), []))
+        self.assertTrue(everything_bad["strategies"]["E"]["selection"]["*"].get("avoid"))
+        self.assertFalse(expiry_policy.decide_expiry("E", {"regime": ""}, everything_bad).avoid)
 
 
 class ReplayTests(unittest.TestCase):
@@ -283,8 +283,8 @@ class ScannerWiringTests(unittest.TestCase):
         sc = self.scanner; sc.EXPIRY_EVIDENCE = None
         sc.JOURNAL = SignalJournal(os.path.join(tempfile.mkdtemp(), "j.json"))
         data = walk(120, 1)
-        sig = {"strategy": "F", "asset": "EURUSD", "direction": "call", "candle_time": data[-2]["from"], "expiry_minutes": 2}
-        self.assertTrue(sc.annotate_signal(sig, "F", data[:-1], data[:30], data, "1m+5m"))
+        sig = {"strategy": "E", "asset": "EURUSD", "direction": "call", "candle_time": data[-2]["from"], "expiry_minutes": 2}
+        self.assertTrue(sc.annotate_signal(sig, "E", data[:-1], data[:30], data, "1m+5m"))
         self.assertEqual(sig["expiry_minutes"], 2)
         self.assertIn(sig["journal_id"], sc.JOURNAL.pending)
         self.assertEqual(sc.STAKE, 1.0)
@@ -295,21 +295,21 @@ class ScannerWiringTests(unittest.TestCase):
         data = walk(120, 2)
         regime = market_conditions.describe_conditions(data[:-1])["regime"]
         sc.EXPIRY_EVIDENCE = {"schema": 1, "generated_ts": time.time(),
-                              "strategies": {"F": {"selection": {regime: {"expiry": 3}}}}}
-        sig = {"strategy": "F", "asset": "EURUSD", "direction": "call", "candle_time": 1, "expiry_minutes": 2}
-        self.assertTrue(sc.annotate_signal(sig, "F", data[:-1], [], data, "1m+5m"))
+                              "strategies": {"E": {"selection": {regime: {"expiry": 3}}}}}
+        sig = {"strategy": "E", "asset": "EURUSD", "direction": "call", "candle_time": 1, "expiry_minutes": 2}
+        self.assertTrue(sc.annotate_signal(sig, "E", data[:-1], [], data, "1m+5m"))
         self.assertEqual(sig["expiry_minutes"], 3)
         sc.EXPIRY_EVIDENCE = {"schema": 1, "generated_ts": time.time(),
-                              "strategies": {"F": {"selection": {regime: {"avoid": True}}}}}
-        sig2 = {"strategy": "F", "asset": "EURUSD", "direction": "put", "candle_time": 2, "expiry_minutes": 2}
-        self.assertFalse(sc.annotate_signal(sig2, "F", data[:-1], [], data, "1m+5m"))
+                              "strategies": {"E": {"selection": {regime: {"avoid": True}}}}}
+        sig2 = {"strategy": "E", "asset": "EURUSD", "direction": "put", "candle_time": 2, "expiry_minutes": 2}
+        self.assertFalse(sc.annotate_signal(sig2, "E", data[:-1], [], data, "1m+5m"))
         self.assertIn(sig2["journal_id"], sc.JOURNAL.pending)   # blocked signals are still measured
 
     def test_annotation_errors_never_block_or_change_a_trade(self):
         sc = self.scanner
-        sig = {"strategy": "F", "asset": "X", "direction": "call", "candle_time": 3, "expiry_minutes": 2}
+        sig = {"strategy": "E", "asset": "X", "direction": "call", "candle_time": 3, "expiry_minutes": 2}
         with mock.patch.object(sc, "describe_conditions", side_effect=RuntimeError("boom")):
-            self.assertTrue(sc.annotate_signal(sig, "F", [], [], [{"close": 1}], "1m"))
+            self.assertTrue(sc.annotate_signal(sig, "E", [], [], [{"close": 1}], "1m"))
         self.assertEqual(sig["expiry_minutes"], 2)
 
     def test_default_expiries_match_scanner_settings(self):
@@ -363,23 +363,24 @@ class ScanPipelineTests(unittest.TestCase):
         sc.EXPIRY_EVIDENCE = None
         sc.JOURNAL = SignalJournal(os.path.join(tempfile.mkdtemp(), "j.json"))
         sc.ACTIVE_STRATEGY = "E"
-        def fake_signal(asset, closed, secs, closed_5m=None):
+        def fake_signal(asset, closed, secs, closed_5m):
             return {"asset": asset, "direction": "call", "candle_time": int(closed[-1]["from"]) + 60}, ""
         while not sc.SCAN_RESULTS_QUEUE.empty():
             sc.SCAN_RESULTS_QUEUE.get_nowait()
         with mock.patch.object(sc, "fetch_candles", broker_like_candles), \
-             mock.patch.object(sc, "calculate_zscore_signal", fake_signal), \
+             mock.patch.object(sc, "calculate_ema_signal", fake_signal), \
              mock.patch.object(sc, "get_asset_names", lambda: ["EURUSD"]), \
              mock.patch.object(sc, "ensure_connection", lambda: True), \
-             mock.patch.object(sc, "REQUEST_PAUSE_SECONDS", 0):
+             mock.patch.object(sc, "REQUEST_PAUSE_SECONDS", 0), \
+             mock.patch.object(sc.EMA_TRADE_HISTORY, "record_scan_summary", lambda **k: None):
             sc.IQ = object(); sc.ASSET_CURSOR = 0; sc.SCAN_IN_PROGRESS = True
             sc.scan_indicator_market(False, False, "E", sc.STRATEGY_GENERATION)
         result = sc.SCAN_RESULTS_QUEUE.get_nowait()["results"]
         self.assertEqual(len(result), 1)
-        self.assertEqual(result[0]["expiry_minutes"], 5)          # strategy E default; unchanged without evidence
+        self.assertEqual(result[0]["expiry_minutes"], 2)          # unchanged without evidence
         self.assertIn(result[0]["journal_id"], sc.JOURNAL.pending)
         row = sc.JOURNAL.pending[result[0]["journal_id"]]
-        self.assertEqual((row["strategy"], row["analysis_timeframe"], row["expiry_chosen"]), ("E", "1m+5m", 5))
+        self.assertEqual((row["strategy"], row["analysis_timeframe"], row["expiry_chosen"]), ("E", "1m+5m", 2))
         self.assertEqual(sc.STAKE, 1.0)
 
 

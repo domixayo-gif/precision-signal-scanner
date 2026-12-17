@@ -74,19 +74,19 @@ class ReviewTests(Env):
         self.assertEqual(rec["reviews"][0]["expiry_minutes"], 1)
         self.assertEqual(out["reviewed"][0]["batch"], 1)
 
-    def test_strategy_e_is_never_reviewed_and_is_flagged(self):
+    def test_strategy_e_is_reviewed_like_any_traded_strategy(self):
         self.put_batch(batch_record(1, "E"))
         self.run_review(journal(8, 1, "E"))
         rec = self.review_file(1)
-        self.assertEqual(rec["reviews"], [])
-        self.assertEqual(rec["verdict"], "refused")
-        self.assertTrue(any("signal-only" in s for s in rec["safety"]))
+        self.assertEqual([r["strategy"] for r in rec["reviews"]], ["E"])
+        self.assertEqual(rec["safety"], [])
 
-    def test_only_loss_limit_batches_get_the_full_review_and_each_only_once(self):
+    def test_every_closed_batch_is_reviewed_once_and_open_batches_are_not(self):
         self.put_batch(batch_record(1, "M", stop="profit_target"))
         self.put_batch(batch_record(2, "M"))
+        self.put_batch(batch_record(3, "M", stop=None))
         out = self.run_review(journal(8, 1))
-        self.assertEqual([r["batch"] for r in out["reviewed"]], [2])
+        self.assertEqual([r["batch"] for r in out["reviewed"]], [1, 2])
         again = self.run_review(journal(8, 1))
         self.assertEqual(again["reviewed"], [])
 
@@ -162,6 +162,86 @@ class ReviewTests(Env):
                 for forbidden in ('"stake"', "martingale", '"loss_limit":', "batch_loss_limit"):
                     if name == "overlay.json":
                         self.assertNotIn(forbidden, text)
+
+
+class StrategyELoopTests(Env):
+    """Strategy E (EMA Precision Pullback) goes through the same study -> test -> apply -> monitor -> roll back loop."""
+    DAY = 86400
+
+    def run_at(self, rows, when):
+        return self.run_review(rows, clock=lambda: float(when))
+
+    def promote_e(self):
+        self.put_batch(batch_record(1, "E"))
+        rows = journal(10, 3, "E")
+        self.run_at(rows, T0 + 10 * self.DAY)
+        rows = rows + journal(4, 4, "E", start=T0 + 10 * self.DAY)
+        self.run_at(rows, T0 + 14 * self.DAY)
+        self.assertTrue(os.path.exists(os.path.join(self.state, "overlay.json")))
+        return rows
+
+    def ledger(self):
+        return Ledger(os.path.join(self.state, "ledger.jsonl"))
+
+    def test_e_is_studied_and_a_lesson_is_recorded_permanently(self):
+        self.put_batch(batch_record(1, "E"))
+        self.run_at(journal(10, 3, "E"), T0 + 10 * self.DAY)
+        rec = self.review_file(1)["reviews"][0]
+        self.assertEqual(rec["strategy"], "E")
+        lessons = self.ledger().records("lesson")
+        self.assertEqual([r["payload"]["strategy"] for r in lessons], ["E"])
+        self.assertTrue(lessons[0]["payload"]["loss_concentrations"])
+
+    def test_validated_filter_is_applied_to_e_and_the_scanner_would_block_that_hour(self):
+        self.promote_e()
+        with open(os.path.join(self.state, "overlay.json")) as handle:
+            overlay = strategy_overlay.parse_overlay(json.load(handle), "E")
+        self.assertIsNotNone(overlay)
+        bad = {"asset": "EURUSD-OTC", "direction": "call", "candle_time": T0 + 14 * 3600}
+        self.assertTrue(strategy_overlay.blocks(overlay, bad))
+        self.assertIsNone(strategy_overlay.parse_overlay(json.load(open(os.path.join(self.state, "overlay.json"))), "M"))
+
+    def test_a_promoted_filter_that_keeps_helping_stays_and_is_reported_healthy(self):
+        rows = self.promote_e()
+        out = self.run_at(rows + journal(4, 5, "E", start=T0 + 14 * self.DAY), T0 + 19 * self.DAY)
+        self.assertEqual([m["verdict"] for m in out["monitored"]], ["HEALTHY"])
+        self.assertTrue(os.path.exists(os.path.join(self.state, "overlay.json")))
+
+    def test_a_promoted_filter_that_starts_hurting_is_rolled_back_automatically(self):
+        rows = self.promote_e()
+        later = journal(4, 6, "E", start=T0 + 14 * self.DAY, bad_win=0.80)      # the "bad" hour turned profitable
+        out = self.run_at(rows + later, T0 + 19 * self.DAY)
+        self.assertEqual([m["verdict"] for m in out["monitored"]], ["ROLLED_BACK"])
+        self.assertFalse(os.path.exists(os.path.join(self.state, "overlay.json")))      # E is back to its original rules
+        events = [r["payload"]["event"] for r in self.ledger().records("overlay_event")]
+        self.assertIn("rolled_back", events)
+        self.assertTrue(self.ledger().verify()[0])
+        again = self.run_at(rows + later, T0 + 20 * self.DAY)                          # and it is not silently re-promoted
+        self.assertFalse(os.path.exists(os.path.join(self.state, "overlay.json")), again)
+
+    def test_too_few_forward_signals_means_monitoring_not_a_verdict(self):
+        rows = self.promote_e()
+        out = self.run_at(rows + journal(1, 7, "E", start=T0 + 14 * self.DAY, per_hour=1), T0 + 15 * self.DAY)
+        self.assertEqual([m["verdict"] for m in out["monitored"]], ["MONITORING"])
+        self.assertTrue(os.path.exists(os.path.join(self.state, "overlay.json")))
+
+    def test_every_cycle_writes_a_readable_report_with_the_active_version(self):
+        self.promote_e()
+        text = open(os.path.join(self.state, "strategy_report.md")).read()
+        self.assertIn("Strategy E", text)
+        self.assertIn("active version: O-", text)
+        self.assertIn("cannot change the $1 stake", text)
+        self.assertTrue(os.listdir(os.path.join(self.state, "reports")))
+        version, history = sr.active_version(self.ledger(), "E")
+        self.assertTrue(version.startswith("O-"))
+        self.assertEqual(history[0]["version"], "original")
+
+    def test_learning_never_touches_risk_settings_while_improving_e(self):
+        self.promote_e()
+        self.assertEqual(verify_scanner_invariants(REPO), [])
+        with open(os.path.join(self.state, "overlay.json")) as handle:
+            doc = json.load(handle)
+        self.assertEqual(set(doc["filters"]), {"blocked_hours_utc", "blocked_assets", "blocked_regimes", "direction"})
 
 
 class OverlayTests(unittest.TestCase):

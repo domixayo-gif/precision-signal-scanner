@@ -1,4 +1,6 @@
-# Strategy E — Tournament Z-Score Reversion (signal-only)
+# Retired research: tournament z-score reversion (NO LONGER Strategy E; never traded)
+
+> Strategy E is the EMA Precision Pullback again. This document and `zscore_strategy.py` are kept as research only and are not wired into the scanner.
 
 Replaces the old "EMA Precision Pullback" Strategy E. The old E logic is gone from `scanner.py` (`ema_strategy.py` stays only
 because Strategy F's EMA confluence check uses it). B, M and F are unchanged.

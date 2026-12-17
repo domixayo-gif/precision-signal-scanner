@@ -25,7 +25,7 @@ State files on `bot-state`: `batch_state.json` (live), `batches/batch-NNNN.json`
 
 ## Learning loop
 When a batch stops at the **loss limit** the scanner asks the `Learning cycle (research only)` workflow to review it (it also runs every 6 hours as a fallback):
-1. Find the strategy that actually traded (B, M or F). Strategy E is signal-only and is refused.
+1. Find the strategy that actually traded (B, M or F). Strategy E (EMA Precision Pullback) is reviewed like B, M and F.
 2. Analyse executed trades and the strategy's whole signal journal for loss concentrations (hour, asset, market regime, direction).
 3. Propose one-element **block-only** filters from the training part of the journal.
 4. Backtest each on later unseen data: >=60 kept trades, >=40% retention, gain >= 0.02/trade, day-block bootstrap, >=2 of 3 folds, drawdown, and an exact test that the **blocked** signals really lose.
@@ -39,3 +39,17 @@ If any step fails, the strategy keeps its existing rules. `python -m learning ov
 - Evidence comes from the signal journal (capped at 40 signals per strategy per hour, not exposure-limited) on broker-synthetic OTC prices.
 - On pure random data the backtest stage falsely validated 1 candidate in 40 runs; the forward test exists to catch those. A planted weak hour was found in 7 of 10 runs of a 10-day journal.
 - With a break-even win rate near 54.6% a strategy may simply have no improvable weakness; the correct output is then "no change".
+
+## The continuous learning loop (B, M, E, F)
+
+Every closed batch (any stop reason) is reviewed once by `python -m learning review-batches` (the 6-hourly learning workflow; a loss-limit batch also dispatches it immediately).
+
+1. **Study** – settled trades of each strategy that traded (E included) and its journal signals; a permanent `lesson` record goes into the hash-chained ledger.
+2. **Discover** – recurring loss concentrations (hour, asset, regime, direction) become block-only hypotheses.
+3. **Test** – each hypothesis is backtested on later, unseen journal data (>=60 out-of-sample trades, bootstrap, folds, drawdown, "blocked group really loses").
+4. **Forward test** – >=50 newer signals over >=2 days must confirm it.
+5. **Apply** – only then is `learning/overlay.json` written; the scanner reads it and may only SKIP matching signals (feeds back into E's decisions).
+6. **Monitor** – after promotion, signals with the filter are compared with signals without it. After 50 signals, if it is worse than the original rules (or below break-even), it is **rolled back automatically** and not re-promoted on the same data.
+7. **Report** – each cycle writes `learning/strategy_report.md` (+ `learning/reports/strategy-cycle-*.md`): what each strategy did, weaknesses, proposals, test results, applied/rolled back, active version (`original` or `O-…`).
+
+The loop can never change the $1 stake, $20/$30 limits, 100-trade cap, PRACTICE-only rule, expiry or entry conditions (`learning/safety.py` checks this against the source before every review).

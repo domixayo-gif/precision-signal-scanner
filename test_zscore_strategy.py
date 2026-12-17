@@ -1,4 +1,4 @@
-"""Strategy E (tournament z-score reversion): signal maths, causality, signal-only guarantees, scanner + backtest wiring."""
+"""Retired z-score reversion research module (no longer Strategy E): signal maths and causality only."""
 import os, random, statistics, sys, tempfile, time, types, unittest
 from unittest import mock
 
@@ -81,82 +81,15 @@ class SignalMathTests(unittest.TestCase):
         self.assertEqual(a, zs.calculate_signal("X", longer[:len(data)])[0])
 
 
-class SignalOnlyTests(unittest.TestCase):
-    def setUp(self):
+class RetiredFromStrategyETests(unittest.TestCase):
+    """The z-score rule is research-only now; Strategy E is the EMA Precision Pullback again."""
+    def test_z_score_is_not_wired_into_the_scanner(self):
         import scanner
-        self.sc = scanner
-        self.addCleanup(setattr, scanner, "ACTIVE_STRATEGY", scanner.ACTIVE_STRATEGY)
-
-    def test_only_strategy_e_is_signal_only(self):
-        flags = {k: bool(v.get("signal_only")) for k, v in self.sc.STRATEGY_SETTINGS.items()}
-        self.assertEqual(flags, {"B": False, "M": False, "E": True, "F": False})
-
-    def test_execute_signal_never_touches_the_broker_for_e(self):
-        sc = self.sc
-        sc.AUTO_MODE = True
-        broker = mock.MagicMock()
-        sig = {"strategy": "E", "asset": "EURUSD", "direction": "call", "candle_time": int(time.time()), "generation": sc.STRATEGY_GENERATION}
-        with mock.patch.object(sc, "IQ", broker):
-            self.assertFalse(sc.execute_signal(sig))
-        broker.assert_not_called(); self.assertEqual(broker.method_calls, [])
-        sc.AUTO_MODE = False
-
-    def test_start_auto_is_refused_while_e_is_selected(self):
-        sc = self.sc
-        sc.ACTIVE_STRATEGY = "E"
-        sent = []
-        with mock.patch.object(sc, "telegram_send", lambda m, *a, **k: sent.append(m)), \
-             mock.patch.object(sc, "set_auto") as set_auto, mock.patch.object(sc, "TELEGRAM_CHAT_ID", "1"):
-            sc.process_telegram_update({"message": {"chat": {"id": 1}, "text": "START AUTO"}})
-        set_auto.assert_not_called()
-        self.assertTrue(any("signal-only" in m for m in sent), sent)
-
-    def test_scan_journals_e_signals_but_never_queues_them_even_with_auto_on(self):
-        sc = self.sc
-        from signal_journal import SignalJournal
-        sc.JOURNAL = SignalJournal(os.path.join(tempfile.mkdtemp(), "j.json"))
-        sc.EXPIRY_EVIDENCE = None
-        sc.ACTIVE_STRATEGY, sc.AUTO_MODE = "E", True
-        now = int(time.time())
-        last = now - now % 60
-        def feed(asset, timeframe=60, count=60):          # extreme last CLOSED candle, forming candle after it
-            base = flat_then(1.12, n=45, start=last - 60 * 45)
-            forming = {"from": last, "open": 1.12, "close": 1.12, "high": 1.12, "low": 1.12}
-            return base + [forming] if timeframe == 60 else []
-        for q in (sc.EXECUTION_QUEUE, sc.SCAN_RESULTS_QUEUE):
-            while not q.empty():
-                q.get_nowait()
-        with mock.patch.object(sc, "fetch_candles", feed), mock.patch.object(sc, "get_asset_names", lambda: ["EURUSD"]), \
-             mock.patch.object(sc, "ensure_connection", lambda: True), mock.patch.object(sc, "REQUEST_PAUSE_SECONDS", 0):
-            sc.IQ = object(); sc.ASSET_CURSOR = 0; sc.SCAN_IN_PROGRESS = True
-            sc.scan_indicator_market(False, True, "E", sc.STRATEGY_GENERATION, sc.AUTO_SESSION_GENERATION)
-        sc.AUTO_MODE = False
-        self.assertTrue(sc.EXECUTION_QUEUE.empty())
-        found = sc.SCAN_RESULTS_QUEUE.get_nowait()["results"]
-        self.assertEqual(len(found), 1); self.assertEqual(found[0]["direction"], "put")
-        self.assertEqual(found[0]["expiry_minutes"], 5)
-        self.assertIn(found[0]["journal_id"], sc.JOURNAL.pending)
-
-    def test_old_ema_pullback_logic_is_gone_from_the_scanner(self):
-        self.assertFalse(hasattr(self.sc, "calculate_ema_signal"))
-        self.assertFalse(hasattr(self.sc, "EMA_TRADE_HISTORY"))
-        self.assertEqual(self.sc.STAKE, 1.0)
-
-
-class BacktestWiringTests(unittest.TestCase):
-    def test_replay_runs_the_real_strategy_e_with_no_lookahead(self):
-        rnd, price, data = random.Random(8), 1.1, []
-        for k in range(6000):
-            o = price; c = o + rnd.gauss(0, 1e-4) + (rnd.choice((-1, 1)) * 8e-4 if rnd.random() < 0.01 else 0.0)
-            data.append({"from": START + 60 * k, "open": o, "close": c, "high": max(o, c) + 3e-5, "low": min(o, c) - 3e-5}); price = c
-        sigs = backtest.replay("E", "X", data)
-        self.assertGreater(len(sigs), 10)
-        base = [(s["ts"], s["direction"]) for s in backtest.replay("E", "X", data, end_index=4000)]
-        tampered = data[:4001] + [dict(c, close=c["close"] * 2, open=c["open"] * 2, high=c["high"] * 2, low=c["low"] * 2) for c in data[4001:]]
-        self.assertEqual(base, [(s["ts"], s["direction"]) for s in backtest.replay("E", "X", tampered, end_index=4000)])
-        obs = backtest.to_observations(sigs)
-        wr = [o["result"] for o in obs if o["expiry"] == 5]
-        self.assertAlmostEqual(wr.count("win") / max(1, wr.count("win") + wr.count("loss")), 0.5, delta=0.12)
+        self.assertTrue(hasattr(scanner, "calculate_ema_signal"))
+        self.assertFalse(hasattr(scanner, "zscore_strategy"))
+        self.assertNotIn("signal_only", scanner.STRATEGY_SETTINGS["E"])
+        self.assertIn("EMA", scanner.STRATEGY_SETTINGS["E"]["name"])
+        self.assertEqual(scanner.STAKE, 1.0)
 
 
 if __name__ == "__main__":

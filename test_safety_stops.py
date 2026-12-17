@@ -136,13 +136,11 @@ class SafetyStopTests(unittest.TestCase):
         for secret in ("password", "token", "cookie", "ssid"):
             self.assertNotIn(secret, text)
 
-    def test_strategy_e_can_never_start_a_batch_or_place_orders(self):
+    def test_strategy_e_trades_through_the_batch_with_the_fixed_stake(self):
         batch = self._fresh_batch()
         scanner.ACTIVE_STRATEGY = "E"
-        self.assertTrue(scanner.STRATEGY_SETTINGS["E"]["signal_only"])
-        scanner.AUTO_TRADING_ALLOWED, scanner.AUTO_MODE = True, True
-        self.assertFalse(scanner.execute_signal({"strategy": "E", "asset": "EURUSD", "direction": "call", "candle_time": int(time.time())}))
-        self.assertEqual(batch.summary()["accepted"], 0)
+        self.assertNotIn("signal_only", scanner.STRATEGY_SETTINGS["E"])
+        self.assertEqual(scanner.STRATEGY_SETTINGS["E"]["expiry_minutes"], 2)
 
     def test_local_state_blocks_resume_after_safety_stop(self):
         d = tempfile.mkdtemp()

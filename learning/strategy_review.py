@@ -2,7 +2,7 @@
 
 Pipeline (every step is recorded in the hash-chained ledger):
   1. read the closed batch (batches/batch-NNNN.json written by the scanner) and decide WHICH strategy traded;
-     a signal-only strategy (E) is refused outright;
+     a signal-only strategy (none today) is refused outright;
   2. analyse the executed trades and the strategy's whole signal journal for recurring loss concentrations
      (hour, asset, market regime, direction);
   3. generate one-element hypotheses ("block hour 14", "block asset X", ...) from the TRAINING part of the journal only;
@@ -31,8 +31,8 @@ from learning.ledger import Ledger
 from learning.safety import INVARIANTS, verify_scanner_invariants
 from trade_stats import breakeven_win_rate, summarize
 
-SIGNAL_ONLY = ("E",)
-DEFAULT_EXPIRY = {"B": 2, "M": 1, "F": 2}
+SIGNAL_ONLY = ()               # no strategy is signal-only any more; kept so a future one can be refused again
+DEFAULT_EXPIRY = {"B": 2, "M": 1, "E": 2, "F": 2}
 MIN_STRATEGY_TRADES = 5        # settled trades of a strategy in a batch before it is reviewed at all
 MIN_GROUP = 15                 # observations in a group before it can become a hypothesis
 MIN_TRAIN_SIGNALS = 150
@@ -330,6 +330,8 @@ def review_strategy(ledger, state_dir, batches, rows, strategy, batch_number, cr
     result["expiry_minutes"] = expiry
     result["executed"] = summarize([t["result"] for t in trades], criteria.payout)
     result["loss_concentrations"] = loss_concentrations(trades, criteria.payout)
+    ledger.append("lesson", {"strategy": strategy, "batch": batch_number, "executed": result["executed"],
+                             "loss_concentrations": result["loss_concentrations"][:5]})
     st = overlay_state(ledger, strategy)
     base_filters = st["promoted"]["filters"] if st["promoted"] else {}
     allobs = observations(rows, strategy, expiry)
@@ -416,6 +418,105 @@ def forward_cycle(ledger, state_dir, rows, criteria, now):
     return events
 
 
+ROLLBACK_MIN_TRADES = FORWARD_MIN_TRADES
+
+
+def active_version(ledger, strategy):
+    """'original' (the strategy's own rules) or the promoted learned-filter version, plus the full version history."""
+    history = [{"version": "original", "since": None, "note": f"Strategy {strategy} exactly as coded"}]
+    for r in ledger.records("overlay_event"):
+        p = r["payload"]
+        if p.get("strategy") != strategy or p["event"] not in ("promoted", "retired", "retired_all", "rolled_back"):
+            continue
+        history.append({"version": p["event"], "candidate": p.get("candidate_id"), "since": r["ts"], "note": p.get("why") or p.get("reason", "")})
+    st = overlay_state(ledger, strategy)
+    version = "original"
+    if st["promoted"]:
+        version = "O-" + hashlib.sha256(json.dumps(st["promoted"]["filters"], sort_keys=True).encode()).hexdigest()[:10]
+    return version, history
+
+
+def monitor_promoted(ledger, state_dir, rows, criteria):
+    """Forward-monitor every PROMOTED filter against what the strategy would have done without it; roll back if it is worse."""
+    events = []
+    for strategy in sorted({r["payload"]["strategy"] for r in ledger.records("overlay_event")}):
+        st = overlay_state(ledger, strategy)
+        if not st["promoted"]:
+            continue
+        cid = st["promoted"]["candidate_id"]
+        cand = st["candidates"].get(cid)
+        since = max((r["ts"] for r in ledger.records("overlay_event")
+                     if r["payload"].get("candidate_id") == cid and r["payload"]["event"] == "promoted"), default=None)
+        if not cand or since is None:
+            continue
+        allobs = observations(rows, strategy, cand["expiry"])
+        without = [o for o in apply_filters(allobs, cand["base_filters"]) if o["ts"] >= since]
+        with_filter = [o for o in apply_filters(allobs, cand["filters"]) if o["ts"] >= since]
+        sb, sc = (summarize([o["result"] for o in x], criteria.payout) for x in (without, with_filter))
+        ev = {"strategy": strategy, "candidate": cid, "since_ts": since, "with_filter": sc, "without_filter": sb}
+        if sc["n"] < ROLLBACK_MIN_TRADES:
+            ev.update(verdict="MONITORING", reason=f"{sc['n']} of {ROLLBACK_MIN_TRADES} post-promotion signals so far")
+        else:
+            delta = (sc["expectancy"] or 0) - (sb["expectancy"] or 0)
+            reasons = []
+            if delta < 0:
+                reasons.append(f"with the filter the strategy did worse than without it ({delta:+.3f} per trade)")
+            if sc["wilson_high"] < sc["breakeven"]:
+                reasons.append("win-rate upper bound fell below break-even")
+            ev["delta_expectancy"] = round(delta, 4)
+            if reasons:
+                ledger.append("overlay_event", {"event": "rolled_back", "strategy": strategy, "candidate_id": cid, "why": "; ".join(reasons)})
+                ledger.append("overlay_event", {"event": "retired", "strategy": strategy, "candidate_id": cid, "why": "automatic rollback"})
+                ev.update(verdict="ROLLED_BACK", reason="; ".join(reasons))
+            else:
+                ev.update(verdict="HEALTHY", reason="forward results are no worse than the original rules")
+        events.append(ev)
+        write_overlay(state_dir, strategy, overlay_state(ledger, strategy), ledger)
+    return events
+
+
+def write_cycle_report(state_dir, ledger, reviewed, forward, monitored, now):
+    """Plain-language report of one learning cycle (also kept permanently under reports/)."""
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
+    lines = [f"# Strategy learning cycle {stamp} UTC", ""]
+    strategies = sorted({r["payload"].get("strategy") for r in ledger.records("lesson") if r["payload"].get("strategy")})
+    if not strategies:
+        lines.append("No strategy has enough completed trades to learn from yet. Nothing was changed.")
+    for strategy in strategies:
+        version, history = active_version(ledger, strategy)
+        mine = [r for r in reviewed if any(x.get("strategy") == strategy for x in r["reviews"])]
+        lessons = [r["payload"] for r in ledger.records("lesson") if r["payload"].get("strategy") == strategy]
+        lines += [f"## Strategy {strategy} — active version: {version}", ""]
+        if lessons:
+            ex = lessons[-1]["executed"]
+            lines.append(f"- What it did (latest reviewed batch): {ex.get('n', 0)} settled trades, win rate {ex.get('win_rate')}, expectancy {ex.get('expectancy')}.")
+            for c in lessons[-1]["loss_concentrations"][:3]:
+                lines.append(f"- Weakness seen: {c}")
+        for r in mine:
+            for rv in [x for x in r["reviews"] if x.get("strategy") == strategy]:
+                lines.append(f"- Batch {r['batch']}: {rv['verdict']}. {rv.get('note', '')}")
+                for h in rv.get("hypotheses", []):
+                    lines.append(f"  - Proposed `{h.get('param')}={h.get('value')}` ({h.get('rationale', '')}): tested out-of-sample → {h.get('verdict')}"
+                                 + (f" (failed: {', '.join(h['failed_gates'])})" if h.get("failed_gates") else ""))
+        for ev in forward:
+            if ev.get("strategy") == strategy:
+                lines.append(f"- Forward test of {ev.get('candidate')}: {ev.get('verdict')} {ev.get('reason') or ''}")
+        for ev in monitored:
+            if ev["strategy"] == strategy:
+                lines.append(f"- Monitoring promoted filter {ev['candidate']}: {ev['verdict']} — {ev['reason']}")
+        if len(history) > 1:
+            lines.append("- Version history: " + " → ".join(h["version"] for h in history))
+        lines.append("")
+    lines += ["Learning can only BLOCK signals. It cannot change the $1 stake, $20 loss limit, $30 profit target, 100-trade cap, PRACTICE-only rule, expiry or entry conditions.",
+              f"Ledger head: {ledger.head()}"]
+    os.makedirs(os.path.join(state_dir, "reports"), exist_ok=True)
+    text = "\n".join(lines) + "\n"
+    for path in (os.path.join(state_dir, "strategy_report.md"), os.path.join(state_dir, "reports", f"strategy-cycle-{stamp}.md")):
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+    return text
+
+
 def retire_overlay(state_dir, strategy, reason, clock=time.time):
     ledger = Ledger(os.path.join(state_dir, "ledger.jsonl"), clock=clock)
     ledger.append("overlay_event", {"event": "retired_all", "strategy": strategy, "reason": reason})
@@ -443,13 +544,13 @@ def review_pending_batches(state_dir, batches_dir, journal_patterns, repo_dir=".
     for batch in batches:
         number = int(batch.get("batch", 0))
         path = os.path.join(reviews, f"batch-{number:04d}.json")
-        if batch.get("stop_reason") != "loss_limit" or os.path.exists(path):
+        if not batch.get("stop_reason") or os.path.exists(path):      # still running, or already reviewed
             continue
         per_strategy = defaultdict(int)
         for t in batch.get("trades", []):
             if t.get("state") in (SETTLED_WIN, SETTLED_LOSS, SETTLED_DRAW):
                 per_strategy[str(t.get("strategy", "")).upper()] += 1
-        record = {"batch": number, "stop_reason": "loss_limit", "net": batch.get("net"), "reviews": [], "safety": [], "created_ts": now}
+        record = {"batch": number, "stop_reason": batch.get("stop_reason"), "net": batch.get("net"), "reviews": [], "safety": [], "created_ts": now}
         for strategy, n in sorted(per_strategy.items()):
             if strategy in SIGNAL_ONLY or not strategy:
                 record["safety"].append(f"{strategy or '?'} appears in the batch trades but is signal-only: refused; this is a bug to investigate")
@@ -469,6 +570,8 @@ def review_pending_batches(state_dir, batches_dir, journal_patterns, repo_dir=".
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(record, handle, indent=1, sort_keys=True, default=str)
         done.append(record)
+    monitored = monitor_promoted(ledger, state_dir, rows, criteria)       # a promoted filter is watched BEFORE new promotions
     forward = forward_cycle(ledger, state_dir, rows, criteria, now)
+    write_cycle_report(state_dir, ledger, done, forward, monitored, now)
     return {"reviewed": [{"batch": r["batch"], "verdict": r["verdict"]} for r in done], "forward": forward,
-            "ledger_head": ledger.head()}
+            "monitored": monitored, "ledger_head": ledger.head()}
