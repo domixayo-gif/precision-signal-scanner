@@ -18,7 +18,9 @@ jobs:
   ensure-scanner-running:
     runs-on: ubuntu-latest
     steps:
-      - name: Start scanner only when no scanner run is active
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Start scanner when no run is active, or restart one that stopped heartbeating
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPOSITORY: ${{ github.repository }}
@@ -26,8 +28,11 @@ jobs:
           python - <<'PY'
           import os
           import json
+          import base64
+          import time
           import urllib.error
           import urllib.request
+          from scanner_health import is_stale
 
           repo = os.environ["GH_REPOSITORY"]
           token = os.environ["GH_TOKEN"]
@@ -53,11 +58,29 @@ jobs:
 
           if active:
               newest = max(active, key=lambda run: run.get("created_at", ""))
-              print(
-                  "Scanner already has an active run; no restart needed: "
-                  f"run #{newest.get('run_number')} ({newest.get('status')})."
-              )
-              raise SystemExit(0)
+              hung = False
+              try:
+                  status_request = urllib.request.Request(
+                      f"{api}/repos/{repo}/contents/status.json?ref=bot-state", headers=headers)
+                  with urllib.request.urlopen(status_request, timeout=20) as response:
+                      status = json.loads(base64.b64decode(json.loads(response.read())["content"]).decode("utf-8"))
+                  hung = newest.get("status") == "in_progress" and is_stale(status.get("updated_utc"), newest.get("created_at"))
+              except Exception as error:   # unreadable heartbeat: never restart on a guess
+                  print(f"Heartbeat not checked ({type(error).__name__}); leaving the active run alone.")
+              if not hung:
+                  print(
+                      "Scanner already has an active run; no restart needed: "
+                      f"run #{newest.get('run_number')} ({newest.get('status')})."
+                  )
+                  raise SystemExit(0)
+              print(f"Run #{newest.get('run_number')} is in progress but has not published a heartbeat; cancelling it and restarting.")
+              cancel = urllib.request.Request(f"{api}/repos/{repo}/actions/runs/{newest['id']}/force-cancel",
+                                              data=b"", headers=headers, method="POST")
+              try:
+                  urllib.request.urlopen(cancel, timeout=20).read()
+              except urllib.error.HTTPError as error:
+                  print(f"force-cancel returned HTTP {error.code}")
+              time.sleep(10)
 
           payload = json.dumps({"ref": "main"}).encode("utf-8")
           dispatch_request = urllib.request.Request(

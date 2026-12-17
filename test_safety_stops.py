@@ -1,5 +1,6 @@
 """A safety stop must never be undone automatically."""
-import os, sys, tempfile, types, unittest
+import os
+import time, sys, tempfile, types, unittest
 from unittest import mock
 
 try:
@@ -51,24 +52,97 @@ class SafetyStopTests(unittest.TestCase):
         self.assertTrue(scanner.AUTO_START_REQUESTED)
 
     def test_owner_defaults(self):
-        self.assertEqual(scanner.RUN_PROFIT_TARGET, 10.0)
-        self.assertEqual(scanner.MAX_TRADES_PER_AUTO_SESSION, 50)
-        self.assertEqual(scanner.ACCOUNT.daily_loss_limit, 10.0)
+        import batch_manager
+        self.assertEqual((batch_manager.BATCH_STAKE, batch_manager.BATCH_LOSS_LIMIT, batch_manager.BATCH_PROFIT_TARGET,
+                          batch_manager.BATCH_MAX_TRADES), (1.0, 20.0, 30.0, 100))
+        self.assertEqual(scanner.RUN_PROFIT_TARGET, 30.0)
+        self.assertEqual(scanner.MAX_TRADES_PER_AUTO_SESSION, 100)
         self.assertEqual(scanner.STAKE, 1.0)
+        self.assertEqual(scanner.DAILY.limit, 0.0)          # the daily loss limit no longer restricts trading
 
-    def test_profit_stop_and_daily_loss_stop_shut_auto_down_for_good(self):
-        import tempfile
-        from risk_limits import DailyLossTracker
+    def _fresh_batch(self):
+        from batch_manager import BatchManager
+        scanner.BATCH = BatchManager(os.path.join(tempfile.mkdtemp(), "b.json"), store=None, instance_id="t")
+        return scanner.BATCH
+
+    def _fill(self, batch, n, profit, start=0):
+        for i in range(start, start + n):
+            batch.reserve(f"k{i}", {"strategy": "M", "asset": f"A{i}", "direction": "call", "expiry": 1})
+            batch.confirm(f"k{i}", f"o{i}")
+            batch.record_result(f"o{i}", profit)
+
+    def test_batch_profit_target_stops_auto_but_keeps_the_next_batch_wish(self):
         self.start_auto()
-        scanner.SESSION_LEDGER.record_accepted(1, 1.0, "E"); scanner.SESSION_LEDGER.record_result(1, 10.0)
+        batch = self._fresh_batch()
+        self._fill(batch, 40, 0.83)
         scanner._handle_cap_and_target()
-        self.assertFalse(scanner.AUTO_MODE); self.assertFalse(scanner.AUTO_START_REQUESTED)
+        self.assertFalse(scanner.AUTO_MODE)
+        self.assertEqual(batch.status(), "closing")
+        self.assertTrue(scanner.AUTO_START_REQUESTED)       # not a safety stop: the next batch follows the report
+
+    def test_batch_loss_limit_stops_auto(self):
         self.start_auto()
-        tracker = DailyLossTracker(os.path.join(tempfile.mkdtemp(), "d.json"), 10)
-        tracker.record(-10)
-        with mock.patch.object(scanner, "DAILY", tracker):
-            scanner._handle_cap_and_target()
-        self.assertFalse(scanner.AUTO_MODE); self.assertFalse(scanner.AUTO_START_REQUESTED)
+        batch = self._fresh_batch()
+        self._fill(batch, 20, -1.0)
+        scanner._handle_cap_and_target()
+        self.assertFalse(scanner.AUTO_MODE)
+        self.assertEqual(batch.current["stop_reason"], "loss_limit")
+
+    def test_unreadable_batch_state_is_a_persistent_safety_stop(self):
+        self.start_auto()
+        batch = self._fresh_batch()
+        batch.error = "cannot save"
+        scanner._handle_cap_and_target()
+        self.assertFalse(scanner.AUTO_MODE)
+        self.assertFalse(scanner.AUTO_START_REQUESTED)
+
+    def test_housekeeping_closes_reports_and_starts_the_next_batch_when_auto_is_still_wanted(self):
+        sent = []
+        self.start_auto()
+        batch = self._fresh_batch()
+        self._fill(batch, 20, -1.0)
+        with mock.patch.object(scanner, "AUTO_TRADING_ALLOWED", True), mock.patch.object(scanner, "ACTIVE_STRATEGY", "M"), \
+             mock.patch.object(scanner, "telegram_send", lambda m, *a, **k: sent.append(m) or True), \
+             mock.patch.object(scanner, "_dispatch_learning", lambda n: batch.set_learning("dispatched", "test")), \
+             mock.patch.object(scanner, "load_overlay", lambda: None):
+            scanner.batch_housekeeping()            # triggers the stop, closes, archives, reports
+            scanner.batch_housekeeping()            # next batch starts because AUTO is still wanted
+        self.assertTrue(any("BATCH 1 COMPLETE" in m for m in sent))
+        self.assertTrue(any("Learning analysis: dispatched" in m for m in sent))
+        self.assertEqual(batch.number(), 2)
+        self.assertEqual(batch.summary()["accepted"], 0)
+
+    def test_next_batch_does_not_start_after_a_manual_stop(self):
+        self.start_auto()
+        batch = self._fresh_batch()
+        self._fill(batch, 20, -1.0)
+        scanner.set_auto(False, "Stopped manually", persist=False)       # owner pressed STOP AUTO
+        with mock.patch.object(scanner, "telegram_send", lambda *a, **k: True), \
+             mock.patch.object(scanner, "_dispatch_learning", lambda n: None):
+            for _ in range(3):
+                scanner.batch_housekeeping()
+        self.assertEqual(batch.number(), 1)
+        self.assertEqual(batch.status(), "closed")
+
+    def test_status_snapshot_reports_batch_and_broker_verified_account_without_secrets(self):
+        import json
+        batch = self._fresh_batch()
+        with mock.patch.object(scanner, "practice_mode_verified", lambda *a, **k: True), mock.patch.object(scanner, "IQ", object()):
+            snap = scanner.build_status()
+        self.assertTrue(snap["practice_verified_by_broker"])
+        self.assertEqual(snap["batch"]["limits"], {"stake": 1.0, "loss": 20.0, "profit": 30.0, "max_trades": 100})
+        self.assertEqual(snap["batch"]["batch"], batch.number())
+        text = json.dumps(snap).lower()
+        for secret in ("password", "token", "cookie", "ssid"):
+            self.assertNotIn(secret, text)
+
+    def test_strategy_e_can_never_start_a_batch_or_place_orders(self):
+        batch = self._fresh_batch()
+        scanner.ACTIVE_STRATEGY = "E"
+        self.assertTrue(scanner.STRATEGY_SETTINGS["E"]["signal_only"])
+        scanner.AUTO_TRADING_ALLOWED, scanner.AUTO_MODE = True, True
+        self.assertFalse(scanner.execute_signal({"strategy": "E", "asset": "EURUSD", "direction": "call", "candle_time": int(time.time())}))
+        self.assertEqual(batch.summary()["accepted"], 0)
 
     def test_local_state_blocks_resume_after_safety_stop(self):
         d = tempfile.mkdtemp()

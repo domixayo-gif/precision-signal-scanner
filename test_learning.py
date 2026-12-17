@@ -80,7 +80,7 @@ class LedgerTests(unittest.TestCase):
 class SafetyTests(unittest.TestCase):
     def test_forbidden_and_unknown_parameters_refused(self):
         for bad in ({"stake": 5}, {"martingale": True}, {"stake_multiplier": 2}, {"daily_loss_limit": 100}, {"real_money": True},
-                    {"trade_cap": 500}, {"account": "REAL"}, {"mystery": 1}):
+                    {"trade_cap": 500}, {"batch_loss_limit": 99}, {"account": "REAL"}, {"mystery": 1}):
             with self.assertRaises(SafetyViolation, msg=bad):
                 validate_params(bad)
 
@@ -93,18 +93,18 @@ class SafetyTests(unittest.TestCase):
 
     def test_session_simulator_applies_owner_stops(self):
         sim = SessionSimulator(0.83)
-        self.assertEqual(sim.run(["loss"] * 30).stop, "daily_loss_limit")
-        self.assertEqual(sim.run(["loss"] * 30).trades, 10)
-        self.assertEqual(sim.run(["win"] * 30).stop, "profit_stop")
-        self.assertEqual(sim.run(["win", "loss"] * 60).stop, "trade_cap")
-        self.assertEqual(sim.run(["win", "loss"] * 60).trades, 50)
+        self.assertEqual(sim.run(["loss"] * 50).stop, "loss_limit")
+        self.assertEqual(sim.run(["loss"] * 50).trades, 20)
+        self.assertEqual(sim.run(["win"] * 60).stop, "profit_target")
+        self.assertEqual(sim.run(["win", "loss"] * 120).stop, "trade_cap")
+        self.assertEqual(sim.run(["win", "loss"] * 120).trades, 100)
         with self.assertRaises(SafetyViolation):
             SessionSimulator(0.83, stake=2)
 
     def test_scanner_invariants_hold_in_the_real_repo(self):
         self.assertEqual(verify_scanner_invariants(REPO), [])
-        self.assertEqual(INVARIANTS, {"stake": 1.0, "daily_loss_limit": 10.0, "profit_stop": 10.0, "trade_cap": 50,
-                                      "martingale": False, "real_money": False})
+        self.assertEqual(INVARIANTS, {"stake": 1.0, "batch_loss_limit": 20.0, "batch_profit_target": 30.0, "batch_max_trades": 100,
+                                      "practice_only": True, "martingale": False, "real_money": False})
 
     def test_invariant_drift_is_detected(self):
         with tempfile.TemporaryDirectory() as d:
@@ -366,8 +366,8 @@ class EndToEndTests(unittest.TestCase):
             self.assertIn("integrity", run_cycle(cfg)["aborted"])
         with tempfile.TemporaryDirectory() as d:
             fake = os.path.join(d, "repo"); os.makedirs(fake)
-            for name in ("account_mode.py", "scanner.py"):
-                open(os.path.join(fake, name), "w").write(open(os.path.join(REPO, name)).read().replace('"RUN_PROFIT_TARGET", "10"', '"RUN_PROFIT_TARGET", "100"'))
+            for name in ("account_mode.py", "scanner.py", "batch_manager.py"):
+                open(os.path.join(fake, name), "w").write(open(os.path.join(REPO, name)).read().replace("BATCH_PROFIT_TARGET = 30.0", "BATCH_PROFIT_TARGET = 300.0"))
             out = run_cycle(Config(state_dir=os.path.join(d, "ls"), history_dir="", repo_dir=fake))
             self.assertIn("safety", out["aborted"])
 

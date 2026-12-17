@@ -11,6 +11,9 @@ from broker_results import get_binary_option_net_profit
 from order_tracking import parse_order_response, match_unrecorded_order
 from account_mode import load_account_config, mode_matches, LiveArming
 from risk_limits import DailyLossTracker
+from batch_manager import BatchManager, BATCH_STAKE, BATCH_LOSS_LIMIT, BATCH_PROFIT_TARGET, BATCH_MAX_TRADES
+import strategy_overlay
+import uuid
 from remote_state import GitHubFileStore
 from momentum_strategy import calculate_signal as calculate_momentum_signal
 from zscore_strategy import calculate_signal as calculate_zscore_signal
@@ -49,9 +52,26 @@ STATE_BRANCH = os.getenv("STATE_BRANCH", "bot-state")
 def _remote_store(path):
     token, repo = os.getenv("GITHUB_TOKEN", ""), os.getenv("GITHUB_REPOSITORY", "")
     return GitHubFileStore(token, repo, STATE_BRANCH, path) if token and repo else None
-# Daily P/L is also kept on the bot-state branch so the limit survives scanner restarts.
-DAILY = DailyLossTracker(os.path.join(os.getenv("STATE_DIR", "state"), "daily_pnl.json"),
-                         ACCOUNT.daily_loss_limit, store=_remote_store("daily_pnl.json"))
+# The daily loss limit is NO LONGER a trading restriction (limit 0 = never blocks). Daily P/L is still recorded for information.
+DAILY = DailyLossTracker(os.path.join(os.getenv("STATE_DIR", "state"), "daily_pnl.json"), 0, store=_remote_store("daily_pnl.json"))
+
+
+def _archive_batch(number, record):
+    """Permanent copy of a closed batch (the learning system reads these). Raises on failure."""
+    local = os.path.join(os.getenv("STATE_DIR", "state"), "batches")
+    os.makedirs(local, exist_ok=True)
+    with open(os.path.join(local, f"batch-{number:04d}.json"), "w", encoding="utf-8") as handle:
+        json.dump(record, handle, separators=(",", ":"))
+    store = _remote_store(f"batches/batch-{number:04d}.json")
+    if store is not None:
+        store.save(record)
+
+
+# Persistent trading batches ($1 stake, -$20 / +$30 / 100 trades). State is shared on the bot-state branch so a restart
+# resumes the SAME batch. If the state cannot be read or saved, orders are refused (fail closed).
+BATCH = BatchManager(os.path.join(os.getenv("STATE_DIR", "state"), "batch_state.json"), store=_remote_store("batch_state.json"),
+                     archive=_archive_batch, instance_id=f"run-{os.getenv('GITHUB_RUN_ID', 'local')}-{uuid.uuid4().hex[:8]}")
+OVERLAY = None   # validated learned block-only filter for the ACTIVE strategy (see strategy_overlay.py)
 STATUS_STORE = _remote_store("status.json")
 # Adaptive expiry: records every signal + shadow outcomes at 1/2/3/5/6 min. A non-default expiry is used
 # ONLY when the committed expiry_evidence.json proves it (see expiry_policy.py); otherwise each
@@ -66,8 +86,9 @@ HEARTBEAT_SECONDS, REQUEST_TIMEOUT = 300, 15
 MAX_SYMBOLS_PER_SCAN, TOP_SIGNALS, PROGRESS_EVERY = 40, 3, 10
 MAX_SIGNAL_AGE_SECONDS, ORDER_REQUEST_TIMEOUT = 90, 12
 MAX_CONCURRENT_TRADES = 3
-MAX_TRADES_PER_AUTO_SESSION = max(0, int(float(os.getenv("MAX_TRADES_PER_AUTO_SESSION", "50") or 50)))  # 0 = no cap
-RUN_PROFIT_TARGET = max(0.0, float(os.getenv("RUN_PROFIT_TARGET", "10") or 0))  # default $10 confirmed net per run; 0 = off
+# Batch limits live in batch_manager.py as constants (not environment variables) so nothing can loosen them at runtime.
+MAX_TRADES_PER_AUTO_SESSION = BATCH_MAX_TRADES
+RUN_PROFIT_TARGET = BATCH_PROFIT_TARGET
 LATE_RESPONSE_WAIT_SECONDS, HISTORY_SETTLE_SECONDS, RESULT_EXTRA_WAIT_SECONDS = 90, 20, 90
 MAX_CONSECUTIVE_ORDER_TIMEOUTS = 3
 HISTORY_LOCK_WAIT_SECONDS = 2
@@ -123,7 +144,6 @@ TRADE_EXPOSURE = TradeExposureGuard(max_open_trades=MAX_CONCURRENT_TRADES,
                                      expiry_seconds=2 * 60, expiry_grace_seconds=10)
 ORDER_ATTEMPTS = ORDER_ACCEPTED = ORDER_REJECTED = 0
 IN_FLIGHT_ORDER_REQUESTS = 0
-AUTO_SESSION_ACCEPTED = 0
 AUTO_SESSION_GENERATION = 0
 AUTO_STOP_REASON = "Not stopped in this run"
 AUTO_START_REQUESTED = False
@@ -953,21 +973,103 @@ def _parse_int_env(name, default):
 
 
 def _handle_cap_and_target():
-    """Stop AUTO (this run only) when a configured run limit has been reached."""
-    with STATE_LOCK:
-        cap_hit = MAX_TRADES_PER_AUTO_SESSION > 0 and AUTO_SESSION_ACCEPTED >= MAX_TRADES_PER_AUTO_SESSION
-        # Profit stop counts the whole UTC day, so a restart cannot re-arm it.
-        target_hit = RUN_PROFIT_TARGET > 0 and (SESSION_LEDGER.net_profit >= RUN_PROFIT_TARGET
-                                                or DAILY.net_today() >= RUN_PROFIT_TARGET)
-    if AUTO_MODE and DAILY.blocked(0.0):
-        set_auto(False, "Daily loss limit reached")
-        telegram_send(f"🛑 AUTO OFF: daily loss limit {money(ACCOUNT.daily_loss_limit)} reached.")
-    elif target_hit and AUTO_MODE:
-        set_auto(False, f"Run profit target of {money(RUN_PROFIT_TARGET)} confirmed")
-        telegram_send(f"🎯 RUN TARGET REACHED — confirmed net P/L is {money(RUN_PROFIT_TARGET)} or higher. AUTO is OFF for this run.")
-    elif cap_hit and AUTO_MODE:
-        set_auto(False, f"{MAX_TRADES_PER_AUTO_SESSION} accepted trades reached")
-        telegram_send(f"🛑 AUTO MODE OFF — {MAX_TRADES_PER_AUTO_SESSION} accepted PRACTICE trades reached for this run.")
+    """Batch limits ($20 loss / $30 profit / 100 trades). Stops AUTO (resumably) when a batch must close."""
+    if BATCH.error and AUTO_MODE:
+        set_auto(False, f"Batch state unavailable: {BATCH.error}"[:200])   # a safety stop: persisted OFF, never auto-resumed
+        telegram_send(f"🛑 AUTO OFF (safety): batch state could not be read or saved, so trading is blocked. {BATCH.error[:160]}")
+        return
+    reason = BATCH.evaluate()
+    if not reason:
+        return
+    number = BATCH.number()
+    text = {"loss_limit": f"loss limit -{money(BATCH_LOSS_LIMIT)} reached",
+            "profit_target": f"profit target +{money(BATCH_PROFIT_TARGET)} reached",
+            "trade_cap": f"{BATCH_MAX_TRADES} accepted trades reached"}.get(reason, reason)
+    logging.warning("BATCH %d STOP: %s. No new orders; waiting for open trades to settle.", number, text)
+    if AUTO_MODE:
+        # Not a safety shutdown: the AUTO preference stays ON so the next numbered batch starts after the report.
+        set_auto(False, f"Batch {number}: {text}", persist=False, resumable=True)
+    telegram_send(f"📦 BATCH {number} STOPPING: {text}.\nNo new orders. Waiting for open trades to settle, then the report and learning review run.")
+
+
+def _dispatch_learning(batch_number):
+    """Ask the cloud learning workflow to review a closed loss-limit batch (it never touches trading)."""
+    def worker():
+        if not (GITHUB_TOKEN and GITHUB_REPOSITORY):
+            BATCH.set_learning("pending", "no GitHub token: the next scheduled/manual learning cycle will review it")
+            return
+        try:
+            response = requests.post(
+                f"https://api.github.com/repos/{GITHUB_REPOSITORY}/actions/workflows/learning.yml/dispatches",
+                headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {GITHUB_TOKEN}",
+                         "X-GitHub-Api-Version": "2022-11-28"},
+                json={"ref": GITHUB_REF_NAME}, timeout=10)
+            response.raise_for_status()
+            BATCH.set_learning("dispatched", f"loss review of batch {batch_number} started in the cloud")
+            logging.info("Learning review dispatched for batch %d.", batch_number)
+        except Exception as exc:
+            BATCH.set_learning("pending", f"dispatch failed ({str(exc)[:80]}); the 6-hourly learning cycle will review it")
+            logging.warning("Could not dispatch the learning workflow: %s", exc)
+    threading.Thread(target=worker, daemon=True, name="learning-dispatch").start()
+
+
+def load_overlay():
+    """Read the learned block-only filter for the ACTIVE strategy (None = strategy keeps its existing rules)."""
+    global OVERLAY
+    def worker():
+        global OVERLAY
+        try:
+            store = _remote_store("learning/overlay.json")
+            OVERLAY = strategy_overlay.parse_overlay(store.load(), ACTIVE_STRATEGY) if store is not None else None
+            logging.info("Learned filter overlay for %s: %s", ACTIVE_STRATEGY, OVERLAY["version"] if OVERLAY else "none (strategy unchanged)")
+        except Exception as exc:
+            OVERLAY = None
+            logging.warning("Could not load the learned filter overlay; strategy unchanged: %s", exc)
+    threading.Thread(target=worker, daemon=True, name="overlay-loader").start()
+
+
+def refresh_learning_status():
+    """Read-only: show finished learning reviews (bot-state learning/batch_reviews/) in the batch history and status."""
+    def worker():
+        try:
+            for number in BATCH.awaiting_learning():
+                store = _remote_store(f"learning/batch_reviews/batch-{number:04d}.json")
+                data = store.load() if store is not None else None
+                if data:
+                    BATCH.set_learning_for(number, "reviewed", f"{data.get('verdict', 'done')} (strategies: {', '.join(r.get('strategy', '?') for r in data.get('reviews', [])) or 'none'})")
+                    logging.info("Learning review for batch %d: %s", number, data.get("verdict"))
+        except Exception as exc:
+            logging.warning("Could not read learning review status: %s", exc)
+    threading.Thread(target=worker, daemon=True, name="learning-status").start()
+
+
+def batch_housekeeping():
+    """Called from the main loop: settle stale orders, close finished batches, report, start the next batch."""
+    try:
+        BATCH.expire_stale()
+        _handle_cap_and_target()
+        if BATCH.ready_to_finalize():
+            closed = BATCH.finalize()
+            if closed:
+                logging.warning("BATCH %d CLOSED: %s net=%s accepted=%d", closed["batch"], closed["stop_reason"],
+                                money(closed["net"]), BATCH.summary()["accepted"])
+        if BATCH.status() == "closed":
+            if not BATCH.current["archived"] and not BATCH.archive_closed():
+                logging.error("Batch %d could not be archived yet; will retry: %s", BATCH.number(), BATCH.error_archive)
+            elif not BATCH.current["report_sent"]:
+                if BATCH.current["learning"]["status"] == "pending" and BATCH.current["stop_reason"] == "loss_limit":
+                    _dispatch_learning(BATCH.number())
+                if telegram_send(BATCH.build_report()):
+                    BATCH.mark_report_sent()
+            elif (AUTO_START_REQUESTED and not AUTO_MODE and AUTO_TRADING_ALLOWED and ACCOUNT_MODE == "PRACTICE"
+                  and not STRATEGY_SETTINGS.get(ACTIVE_STRATEGY, {}).get("signal_only")):
+                number = BATCH.begin_next()
+                if number:
+                    logging.warning("BATCH %d STARTED automatically (AUTO is still enabled).", number)
+                    telegram_send(f"📦 BATCH {number} STARTED — fixed {money(BATCH_STAKE)} stake, stop at -{money(BATCH_LOSS_LIMIT)} / +{money(BATCH_PROFIT_TARGET)} / {BATCH_MAX_TRADES} trades.")
+                    load_overlay()
+    except Exception:
+        logging.exception("Batch housekeeping failed; trading stays blocked until the next successful pass.")
 
 
 def _track_order_result(client, order_id, asset, direction, stake, expiry_minutes, strategy):
@@ -980,7 +1082,8 @@ def _track_order_result(client, order_id, asset, direction, stake, expiry_minute
             client, order_id, lock=client_api_lock(client),
             timeout=expiry_minutes * 60 + RESULT_EXTRA_WAIT_SECONDS)
     except Exception as exc:
-        DAILY.record_assumed_loss(stake)  # unknown result counts as a loss for the limit
+        DAILY.record_assumed_loss(stake)
+        BATCH.record_unverified(order_id)   # unknown result counts as a full loss of the stake
         JOURNAL.record_trade_result(order_id, "UNVERIFIED", None)
         with STATE_LOCK:
             SESSION_LEDGER.mark_unconfirmed(order_id)
@@ -991,6 +1094,7 @@ def _track_order_result(client, order_id, asset, direction, stake, expiry_minute
         send_session_report_if_ready()
         return
     DAILY.record(net_profit)
+    BATCH.record_result(order_id, net_profit)
     outcome = classify_profit(net_profit)
     JOURNAL.record_trade_result(order_id, outcome, net_profit)
     try:
@@ -1009,12 +1113,13 @@ def _track_order_result(client, order_id, asset, direction, stake, expiry_minute
 
 def _register_accepted_order(client, order_id, asset, direction, stake, expiry_minutes, strategy,
                              signal, auto_generation, available_balance, candle_time,
-                             accepted_at, reserved_key=None, track=True, late=False):
+                             accepted_at, reserved_key=None, track=True, late=False, batch_key=None):
     """Record an accepted order everywhere and (optionally) start result tracking."""
-    global ORDER_ACCEPTED, AUTO_SESSION_ACCEPTED, LAST_ORDER_STATUS, CONSECUTIVE_ORDER_TIMEOUTS
+    global ORDER_ACCEPTED, LAST_ORDER_STATUS, CONSECUTIVE_ORDER_TIMEOUTS
+    if batch_key is not None and not BATCH.confirm(batch_key, order_id):
+        logging.error("Batch state could not confirm accepted order %s; trading is blocked until it is healthy.", order_id)
     with STATE_LOCK:
         ORDER_ACCEPTED += 1
-        AUTO_SESSION_ACCEPTED += 1
         CONSECUTIVE_ORDER_TIMEOUTS = 0
         SESSION_LEDGER.record_accepted(order_id, stake, strategy)
         if reserved_key and TRADE_EXPOSURE.rename(reserved_key, order_id):
@@ -1033,7 +1138,7 @@ def _register_accepted_order(client, order_id, asset, direction, stake, expiry_m
     telegram_send(f"🟡 {ACCOUNT_LABEL} ORDER ACCEPTED{' (confirmed late)' if late else ''}\n{display_asset(asset)} — {direction.upper()}\nOrder ID: {order_id}\n"
                   f"Strategy: {strategy} | Stake: {money(stake)} (fixed) | Expiry: {expiry_minutes} minute(s)\n"
                   f"Open exposure: {TRADE_EXPOSURE.count(time.time())}/{MAX_CONCURRENT_TRADES}\n"
-                  f"Session trades: {AUTO_SESSION_ACCEPTED}" + (f"/{MAX_TRADES_PER_AUTO_SESSION}" if MAX_TRADES_PER_AUTO_SESSION > 0 else " (no cap)"))
+                  f"Batch {BATCH.number()}: {BATCH.summary()['accepted']}/{BATCH_MAX_TRADES} trades | net {money(BATCH.summary()['net'])}")
     if track:
         threading.Thread(target=_track_order_result, name=f"result-{order_id}",
                          args=(client, order_id, asset, direction, stake, expiry_minutes, strategy),
@@ -1062,8 +1167,9 @@ def _reconcile_unknown_order(client, result_queue, reserved_key, ctx, requested_
                 _register_accepted_order(client, order_id, asset, direction, stake, ctx["expiry_minutes"],
                                          ctx["strategy"], ctx["signal"], ctx["auto_generation"],
                                          ctx["available_balance"], ctx["candle_time"], time.time(),
-                                         reserved_key=reserved_key, late=True)
+                                         reserved_key=reserved_key, late=True, batch_key=ctx.get("batch_key"))
                 return True
+        BATCH.release(ctx.get("batch_key"), f"late reply: {status}")
         with STATE_LOCK:
             TRADE_EXPOSURE.complete(reserved_key)
         logging.info("Late reply shows NO order was placed for %s (%s).", asset, status)
@@ -1118,9 +1224,10 @@ def _reconcile_unknown_order(client, result_queue, reserved_key, ctx, requested_
         _register_accepted_order(client, order_id, asset, direction, stake, ctx["expiry_minutes"],
                                  ctx["strategy"], ctx["signal"], ctx["auto_generation"],
                                  ctx["available_balance"], ctx["candle_time"], requested_at,
-                                 reserved_key=reserved_key, late=True)
+                                 reserved_key=reserved_key, late=True, batch_key=ctx.get("batch_key"))
         return
     DAILY.record_assumed_loss(stake)
+    BATCH.record_unverified(ctx.get("batch_key"))   # acceptance unknown: counted as a full loss and against the cap
     with STATE_LOCK:
         TRADE_EXPOSURE.complete(reserved_key)
     LAST_ORDER_STATUS = f"UNTRACKED: {display_asset(asset)} {direction.upper()} — acceptance unknown, nothing found in broker history"
@@ -1142,9 +1249,13 @@ def execute_signal(signal):
     if auto_generation != AUTO_SESSION_GENERATION:
         logging.info("Skipping queued signal from an older AUTO session generation.")
         return False
-    if MAX_TRADES_PER_AUTO_SESSION > 0 and AUTO_SESSION_ACCEPTED >= MAX_TRADES_PER_AUTO_SESSION:
-        set_auto(False, f"{MAX_TRADES_PER_AUTO_SESSION} accepted trades reached")
-        telegram_send(f"🛑 AUTO MODE OFF — {MAX_TRADES_PER_AUTO_SESSION} accepted PRACTICE trades reached.")
+    if BATCH.error:
+        _handle_cap_and_target()
+        return False
+    allowed_now, batch_reason = BATCH.can_open()
+    if not allowed_now:
+        logging.info("Batch %d: no order for %s (%s).", BATCH.number(), signal.get("asset"), batch_reason)
+        _handle_cap_and_target()
         return False
     if not practice_mode_verified():
         set_auto(False, "PRACTICE mode could not be verified")
@@ -1166,6 +1277,10 @@ def execute_signal(signal):
         return False
     if not asset or direction not in ("call", "put") or LAST_SIGNAL_BY_ASSET.get(signal_key) == str(candle_time):
         return False
+    blocked_by_overlay = strategy_overlay.blocks(OVERLAY, dict(signal, candle_time=candle_time))
+    if blocked_by_overlay:
+        logging.info("Skipping %s %s: %s", strategy, asset, blocked_by_overlay)
+        return False
     with STATE_LOCK:
         allowed, exposure_reason = TRADE_EXPOSURE.can_open(asset, time.time())
         if not allowed:
@@ -1186,11 +1301,15 @@ def execute_signal(signal):
         set_auto(False, "Stake exceeds LIVE_MAX_STAKE")
         telegram_send("🛑 AUTO OFF: stake exceeds LIVE_MAX_STAKE; no order placed.")
         return False
-    with STATE_LOCK:
-        at_risk = TRADE_EXPOSURE.count(time.time()) * order_stake
-    if DAILY.blocked(at_risk + order_stake):
-        set_auto(False, "Daily loss limit reached")
-        telegram_send(f"🛑 AUTO OFF: daily loss limit {money(ACCOUNT.daily_loss_limit)} reached (open stakes included). No order placed.")
+    # Persist a reservation BEFORE sending: it counts against the cap and the $20 loss room even if the reply is lost.
+    batch_key = f"req-{uuid.uuid4().hex[:12]}"
+    reserved_ok, reserve_reason = BATCH.reserve(batch_key, {"strategy": strategy, "asset": asset, "direction": direction,
+                                                           "expiry": expiry_minutes, "journal_id": signal.get("journal_id"),
+                                                           "regime": signal.get("market_regime", "")},
+                                               account_mode=ACCOUNT_MODE, stake=order_stake)
+    if not reserved_ok:
+        logging.warning("Batch %d refused the order for %s: %s", BATCH.number(), asset, reserve_reason)
+        _handle_cap_and_target()
         return False
     # Mark this candle before sending the request, so a timed-out request is never retried for the same candle.
     LAST_SIGNAL_BY_ASSET[signal_key] = str(candle_time)
@@ -1269,11 +1388,13 @@ def execute_signal(signal):
             telegram_send("🛑 AUTO OFF for this run: repeated order timeouts. Check the broker connection, then send START AUTO.")
         ctx = {"asset": asset, "direction": direction, "stake": order_stake, "expiry_minutes": expiry_minutes,
                "strategy": strategy, "signal": signal, "auto_generation": auto_generation,
-               "available_balance": available_balance, "candle_time": candle_time}
+               "available_balance": available_balance, "candle_time": candle_time, "batch_key": batch_key}
         threading.Thread(target=_reconcile_unknown_order, name=f"reconcile-{UNKNOWN_ORDER_COUNTER}",
                          args=(client, result_queue, reserved_key, ctx, requested_at), daemon=True).start()
         return False
     IN_FLIGHT_ORDER_REQUESTS = max(0, IN_FLIGHT_ORDER_REQUESTS - 1)
+    if status in ("cancelled", "unavailable", "safety"):
+        BATCH.release(batch_key, f"{status}: {str(response)[:80]}")   # provably never sent to the broker
     if status == "cancelled":
         logging.info("Order safely cancelled before broker submission: %s", response)
         return False
@@ -1290,6 +1411,7 @@ def execute_signal(signal):
         return False
     if status != "result":
         ORDER_REJECTED += 1
+        BATCH.record_unverified(batch_key)   # the request failed mid-flight: it may exist at the broker, so count it as a loss
         detail = str(response)
         LAST_ORDER_STATUS = f"REQUEST ERROR: {display_asset(asset)} {direction.upper()} — {detail[:140]}"
         logging.warning("Order request failed for %s: %r", asset, response)
@@ -1300,6 +1422,7 @@ def execute_signal(signal):
     accepted, order_id = parse_order_response(response)
     if not accepted:
         ORDER_REJECTED += 1
+        BATCH.release(batch_key, "broker rejected the order")
         detail = re.sub(r"[\r\n]+", " ", str(order_id))[:220]
         LAST_ORDER_STATUS = f"BROKER REJECTED: {display_asset(asset)} {direction.upper()} — {detail[:120]}"
         logging.info("Practice order rejected for %s: %r", asset, response)
@@ -1310,7 +1433,7 @@ def execute_signal(signal):
         return False
     CONSECUTIVE_ORDER_TIMEOUTS = 0
     _register_accepted_order(client, order_id, asset, direction, order_stake, expiry_minutes, strategy,
-                             signal, auto_generation, available_balance, candle_time, time.time())
+                             signal, auto_generation, available_balance, candle_time, time.time(), batch_key=batch_key)
     return True
 
 
@@ -1582,7 +1705,9 @@ def status_message():
             f"Order requests: {ORDER_ATTEMPTS} | Accepted: {ORDER_ACCEPTED} | Rejected: {ORDER_REJECTED} | Timed-out/unknown: {ORDER_UNKNOWN}\n"
             f"Last order: {LAST_ORDER_STATUS}\n"
             f"Open trades: {TRADE_EXPOSURE.count(time.time())}/{MAX_CONCURRENT_TRADES}\n"
-            f"Trades this AUTO session: {AUTO_SESSION_ACCEPTED}/{MAX_TRADES_PER_AUTO_SESSION or 'no cap'}\n"
+            f"Batch {BATCH.number()} ({BATCH.status()}): {BATCH.summary()['accepted']}/{BATCH_MAX_TRADES} trades | net {money(BATCH.summary()['net'])} | limits -{money(BATCH_LOSS_LIMIT)} / +{money(BATCH_PROFIT_TARGET)}\n"
+            f"Batch W/L/D/unverified: {BATCH.summary()['wins']}/{BATCH.summary()['losses']}/{BATCH.summary()['draws']}/{BATCH.summary()['unverified']} | learning: {BATCH.summary()['learning']['status']}"
+            f"{' | BATCH STATE ERROR: ' + BATCH.error if BATCH.error else ''}\n"
             f"Session P/L (confirmed): {money(SESSION_LEDGER.net_profit)} | W/L/D: {SESSION_LEDGER.wins}/{SESSION_LEDGER.losses}/{SESSION_LEDGER.draws}\n"
 
             f"Discovered assets: {LAST_ASSET_COUNT}\nLast scan: {age}\n"
@@ -1594,7 +1719,7 @@ def status_message():
 
 
 def process_telegram_update(update):
-    global MANUAL_SCAN_REQUESTED, MARKET_MODE, AUTO_SESSION_ACCEPTED
+    global MANUAL_SCAN_REQUESTED, MARKET_MODE
     message = update.get("message") or update.get("callback_query", {}).get("message")
     if not message:
         return
@@ -1625,11 +1750,20 @@ def process_telegram_update(update):
                 telegram_send(f"⚠️ REAL-MONEY MODE\nThis scanner is configured for a REAL account (stake {money(STAKE)}, max {money(ACCOUNT.max_stake)}, daily loss limit {money(ACCOUNT.daily_loss_limit)}).\nTo start placing REAL orders send exactly:\nCONFIRM LIVE {code}\n(valid 2 minutes, single use). Anything else keeps AUTO OFF.")
                 return
             if not AUTO_MODE:
+                if BATCH.error or BATCH.fenced:
+                    telegram_send(f"AUTO refused: batch state is unavailable ({BATCH.error[:160]}). Trading stays blocked until it is healthy.")
+                    return
+                if BATCH.status() == "closing":
+                    telegram_send(f"⏳ Batch {BATCH.number()} is still settling its open trades. Send START AUTO again after its report.")
+                    return
+                if BATCH.status() == "closed" and not BATCH.begin_next():
+                    telegram_send(f"⏳ Batch {BATCH.number()} is closed but its report/archive is not finished yet. Try again in a minute.")
+                    return
                 if not set_auto(True, "Manual START AUTO command"):
                     telegram_send("⏳ Previous AUTO session is still waiting for its broker result/report. Please wait before starting another session.")
                     return
-                AUTO_SESSION_ACCEPTED = 0
-            telegram_send(f"🟢 AUTO MODE ON\nSelected strategy: {strategy_label()}\nPRACTICE verified. Every order uses the same fixed stake; stakes never change after losses.\nSession limit: {MAX_TRADES_PER_AUTO_SESSION or 'none'} accepted trades. Max concurrent open trades: {MAX_CONCURRENT_TRADES}; one open trade per asset.\nEach START AUTO begins a fresh independent run; a confirmed P/L report is sent when AUTO ends.")
+                load_overlay()
+            telegram_send(f"🟢 AUTO MODE ON — BATCH {BATCH.number()}\nSelected strategy: {strategy_label()}\nPRACTICE verified. Fixed {money(BATCH_STAKE)} stake; stakes never change after losses (no martingale).\nBatch stops at -{money(BATCH_LOSS_LIMIT)} loss, +{money(BATCH_PROFIT_TARGET)} profit or {BATCH_MAX_TRADES} accepted trades, then the next numbered batch starts automatically while AUTO stays on. A restart resumes the same batch.\nMax concurrent open trades: {MAX_CONCURRENT_TRADES}; one open trade per asset.")
     elif command.startswith("CONFIRM LIVE"):
         if not ACCOUNT.is_real:
             telegram_send("Not in REAL mode; nothing to confirm. This scanner is on PRACTICE.")
@@ -1637,7 +1771,6 @@ def process_telegram_update(update):
             telegram_send("Live confirmation refused: connection or account verification failed.")
         elif LIVE_ARMING.confirm(command[len("CONFIRM LIVE"):].strip()):
             if set_auto(True, "Owner confirmed REAL-money trading via Telegram"):
-                AUTO_SESSION_ACCEPTED = 0
                 logging.warning("REAL-MONEY AUTO ENABLED by owner confirmation.")
                 telegram_send(f"🔴 REAL-MONEY AUTO IS ON\nStake {money(STAKE)} fixed | daily loss limit {money(ACCOUNT.daily_loss_limit)}.\nSend STOP AUTO to stop. This is not resumed after a restart.")
             else:
@@ -1714,17 +1847,18 @@ def build_status():
     """Secret-free snapshot of what the bot is doing (written to the bot-state branch)."""
     return {
         "updated_utc": utc_now().isoformat() if hasattr(utc_now(), "isoformat") else str(utc_now()),
-        "account": ACCOUNT_LABEL, "order_execution": bool(AUTO_TRADING_ALLOWED),
+        "account": ACCOUNT_LABEL, "practice_verified_by_broker": bool(IQ is not None and practice_mode_verified()),
+        "order_execution": bool(AUTO_TRADING_ALLOWED),
         "strategy": ACTIVE_STRATEGY, "auto_mode": bool(AUTO_MODE), "auto_stop_reason": AUTO_STOP_REASON,
-        "stake": STAKE, "daily_loss_limit": ACCOUNT.daily_loss_limit, "run_profit_target": RUN_PROFIT_TARGET,
-        "max_trades_per_run": MAX_TRADES_PER_AUTO_SESSION,
-        "daily_net": DAILY.net_today(), "daily_state_error": DAILY.load_error,
+        "stake": STAKE, "batch": BATCH.summary(),
+        "learned_filter": (OVERLAY or {}).get("version"),
+        "daily_net_info_only": DAILY.net_today(),
         "last_scan": {"scanned": LAST_SCAN_SCANNED, "total": LAST_SCAN_TOTAL, "candidates": LAST_SCAN_CANDIDATES,
                       "timed_out": LAST_SCAN_TIMED_OUT, "error": LAST_SCAN_ERROR,
                       "seconds_ago": int(time.time() - LAST_SCAN_FINISHED) if LAST_SCAN_FINISHED else None,
                       "top_rejections": dict(list(LAST_REJECTIONS.items())[:5])},
         "orders": {"attempts": ORDER_ATTEMPTS, "accepted": ORDER_ACCEPTED, "rejected": ORDER_REJECTED,
-                   "unknown": ORDER_UNKNOWN, "session_accepted": AUTO_SESSION_ACCEPTED,
+                   "unknown": ORDER_UNKNOWN, "session_accepted": BATCH.summary()["accepted"],
                    "open": TRADE_EXPOSURE.count(time.time())},
         "session_pnl": SESSION_LEDGER.net_profit,
         "session_wld": [SESSION_LEDGER.wins, SESSION_LEDGER.losses, SESSION_LEDGER.draws],
@@ -1782,6 +1916,7 @@ def heartbeat():
     LAST_HEARTBEAT = time.time()
     publish_status()
     publish_journal()
+    refresh_learning_status()
     telegram_send(f"💓 SCANNER HEARTBEAT — {strategy_label()}\nAccount: {ACCOUNT_LABEL}\n"
                   f"Connection: {'OK' if practice_mode_verified() else 'NOT VERIFIED'}\n"
                   f"AUTO MODE: {'ON' if AUTO_MODE else 'OFF'}\n"
@@ -1792,17 +1927,22 @@ def heartbeat():
 
 
 def main():
-    global RUNNING, MANUAL_SCAN_REQUESTED, AUTO_SESSION_ACCEPTED
+    global RUNNING, MANUAL_SCAN_REQUESTED
     load_active_strategy()
     load_auto_mode()
     load_remote_journal()
     startup_auto_note = "AUTO will resume automatically after PRACTICE verification." if AUTO_START_REQUESTED else "AUTO is OFF; send START AUTO to enable PRACTICE execution."
     telegram_send(f"🚀 IQ OPTION SCANNER STARTING\nSelected strategy: {strategy_label()}\nPRACTICE-only scanner is connecting. {startup_auto_note}\nSend STOP AUTO at any time to stop trading persistently.\nChoose B, M, E, or F at any time; switching turns AUTO OFF.\nManual SCAN MARKET sends signals only and never places trades.\nMax open exposure: 3 trades total, 1 per pair. A broker-confirmed session P/L report is sent when AUTO ends.")
-    if DAILY.load_error:
-        logging.error("DAILY STATE: %s. New orders are blocked until it can be read.", DAILY.load_error)
+    if BATCH.error:
+        logging.error("BATCH STATE: %s. New orders are blocked until it can be read and saved.", BATCH.error)
+    s0 = BATCH.summary()
+    logging.warning("BATCH %d RESUMED/STARTED: status=%s accepted=%d/%d net=%s limits=-%s/+%s fixed_stake=%s", s0["batch"], s0["status"],
+                    s0["accepted"], BATCH_MAX_TRADES, money(s0["net"]), money(BATCH_LOSS_LIMIT), money(BATCH_PROFIT_TARGET), money(BATCH_STAKE))
+    load_overlay()
     for warning in ACCOUNT.warnings:
         logging.error("ACCOUNT CONFIG: %s", warning)
-    logging.warning("ACCOUNT MODE: %s | stake=%s | daily_loss_limit=%s", ACCOUNT_LABEL, money(STAKE), ACCOUNT.daily_loss_limit or "off")
+    logging.warning("ACCOUNT MODE: %s | stake=%s | batch limits -%s/+%s/%d trades | daily loss limit: not used", ACCOUNT_LABEL, money(STAKE),
+                    money(BATCH_LOSS_LIMIT), money(BATCH_PROFIT_TARGET), BATCH_MAX_TRADES)
     logging.info("SCANNER STARTING: strategy=%s order_execution=%s telegram_configured=%s iq_credentials_configured=%s",
                  ACTIVE_STRATEGY, "DEMO-ORDERS-ENABLED" if AUTO_TRADING_ALLOWED else "DISABLED (scan/alert only)",
                  bool(TELEGRAM_TOKEN and TELEGRAM_CHAT_ID), bool(IQ_EMAIL and IQ_PASSWORD))
@@ -1831,11 +1971,13 @@ def main():
             if connect_failures:
                 logging.info("BROKER RECONNECTED after %d failed attempt(s).", connect_failures)
                 connect_failures = 0
+            batch_housekeeping()
             if (AUTO_START_REQUESTED and not AUTO_MODE and AUTO_TRADING_ALLOWED and ACCOUNT_MODE == "PRACTICE"
-                    and not DAILY.blocked(0.0) and not (RUN_PROFIT_TARGET > 0 and DAILY.net_today() >= RUN_PROFIT_TARGET)):
+                    and BATCH.status() == "running" and not BATCH.error and not BATCH.fenced
+                    and not STRATEGY_SETTINGS.get(ACTIVE_STRATEGY, {}).get("signal_only")
+                    and BATCH.can_open()[0]):
                 if practice_mode_verified():
-                    if set_auto(True, "Restored saved AUTO preference after scanner restart", persist=False):
-                        AUTO_SESSION_ACCEPTED = 0
+                    if set_auto(True, "Restored saved AUTO preference (same batch continues)", persist=False):
                         telegram_send(f"🟢 AUTO MODE RESUMED\nSelected strategy: {strategy_label()}\nPRACTICE account verified. Your saved START AUTO setting was restored after restart.")
                 else:
                     logging.warning("Saved AUTO preference is ON, but PRACTICE mode is not verified; no orders will be placed.")

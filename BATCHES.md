@@ -1,0 +1,41 @@
+# Trading batches and the learning loop
+
+## The only trading limits (PRACTICE)
+| Rule | Value | Where |
+|---|---|---|
+| Stake | fixed **$1**, never changed by any result | `batch_manager.BATCH_STAKE`, `scanner.py order_stake = STAKE` |
+| Batch loss limit | **-$20** confirmed net (a further $1 stake that could break it is refused) | `batch_manager.BATCH_LOSS_LIMIT` |
+| Batch profit target | **+$30** confirmed net | `batch_manager.BATCH_PROFIT_TARGET` |
+| Batch trade cap | **100** accepted trades (requests with unknown acceptance count too) | `batch_manager.BATCH_MAX_TRADES` |
+| Account | **PRACTICE only** (a REAL account is refused by the batch system) | `batch_manager.PRACTICE_ONLY` |
+| Martingale / grid / recovery staking | none | stake is a constant |
+| Daily loss limit | **removed** as a trading restriction (daily P/L is still recorded for information) | `scanner.py DAILY` has limit 0 |
+
+These are constants in code, not environment variables. The learning system cannot change them (see below).
+
+## Life of a batch
+1. `START AUTO` (or a restart with AUTO wanted) resumes the **current** batch. A restart never creates a new batch or resets its count, P/L or history.
+2. Before every order the scanner **reserves** it in the batch and saves the batch (local file + `bot-state` branch). If the state cannot be read or saved, or another scanner instance owns it, no order is sent (fail closed). A reservation also counts against the cap and the loss room, so a lost reply can never leave an untracked trade.
+3. Results are recorded from the broker. Unknown results/acceptances are counted as full losses.
+4. When a limit is reached the batch is `closing`: no new orders, AUTO goes off **without** clearing the AUTO wish, and the scanner waits for open trades to settle (orders nobody can track become unverified losses after expiry + 3 min).
+5. The batch is closed, archived to `bot-state/batches/batch-NNNN.json`, and the report is sent (batch number, accepted trades, wins/losses, P/L, stop reason, learning status).
+6. If AUTO is still wanted and every safety check passes, **batch N+1 starts automatically**. After a manual STOP AUTO or any safety stop it does not.
+
+State files on `bot-state`: `batch_state.json` (live), `batches/batch-NNNN.json` (closed batches), `learning/` (ledger, reviews, overlay).
+
+## Learning loop
+When a batch stops at the **loss limit** the scanner asks the `Learning cycle (research only)` workflow to review it (it also runs every 6 hours as a fallback):
+1. Find the strategy that actually traded (B, M or F). Strategy E is signal-only and is refused.
+2. Analyse executed trades and the strategy's whole signal journal for loss concentrations (hour, asset, market regime, direction).
+3. Propose one-element **block-only** filters from the training part of the journal.
+4. Backtest each on later unseen data: >=60 kept trades, >=40% retention, gain >= 0.02/trade, day-block bootstrap, >=2 of 3 folds, drawdown, and an exact test that the **blocked** signals really lose.
+5. A survivor is only `backtest_validated`. It is **promoted** only after >=50 forward trades over >=2 days on signals that arrived after validation also pass.
+6. A promoted filter is written to `learning/overlay.json`; the scanner reads it (`strategy_overlay.py`) and may then **skip** matching signals. Nothing else.
+If any step fails, the strategy keeps its existing rules. `python -m learning overlay-retire --strategy M --reason "..."` removes a promoted filter.
+
+**What the learning loop can never change:** the stake, the -$20/+$30/100 limits, PRACTICE-only, the expiry, the strategy's entry rules, martingale rules (none exist). `learning/safety.py` checks these against the source on every run and aborts if they drifted; overlays that contain any other key are rejected by the scanner.
+
+## Honest limits
+- Evidence comes from the signal journal (capped at 40 signals per strategy per hour, not exposure-limited) on broker-synthetic OTC prices.
+- On pure random data the backtest stage falsely validated 1 candidate in 40 runs; the forward test exists to catch those. A planted weak hour was found in 7 of 10 runs of a 10-day journal.
+- With a break-even win rate near 54.6% a strategy may simply have no improvable weakness; the correct output is then "no change".

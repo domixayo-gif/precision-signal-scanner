@@ -28,7 +28,7 @@ jobs:
       - name: Install requirements
         run: python -m pip install -r requirements.txt
       - name: Run learning tests
-        run: python -m unittest test_learning
+        run: python -m unittest test_learning test_strategy_review
       - name: Restore persistent memory from the bot-state branch
         run: |
           if git ls-remote --exit-code --heads origin bot-state >/dev/null 2>&1; then
@@ -48,6 +48,10 @@ jobs:
           IQ_EMAIL: ${{ secrets.IQ_EMAIL }}
           IQ_PASSWORD: ${{ secrets.IQ_PASSWORD }}
         run: python fetch_history.py --assets "${{ vars.LEARNING_ASSETS || 'EURUSD-OTC,GBPUSD-OTC,EURJPY-OTC' }}" --days 14 --out history
+      - name: Review closed loss-limit batches of the strategy that actually traded
+        # Reads batches/batch-N.json (written by the scanner), the signal journal and the ledger; writes batch_reviews/ and,
+        # only after a candidate passes backtest AND forward test, learning_state/overlay.json (block-only filter).
+        run: python -m learning review-batches --state-dir learning_state --batches-dir "../bot_state/batches" --journal "../bot_state/journal/*.json" --journal "../bot_state/signal_journal.json"
       - name: Run one learning cycle
         run: python -m learning cycle --state-dir learning_state --history-dir history --journal "../bot_state/journal/*.json" --journal "../bot_state/signal_journal.json"
       - name: Save memory and reports back to the bot-state branch
@@ -60,6 +64,7 @@ jobs:
             exit 0
           fi
           mkdir -p ../bot_state/learning
+          rm -f ../bot_state/learning/overlay.json
           cp -r learning_state/. ../bot_state/learning/
           cd ../bot_state
           git add learning

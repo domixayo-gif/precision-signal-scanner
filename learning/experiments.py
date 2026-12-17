@@ -53,7 +53,7 @@ def _daily(trades_, payout):
 
 
 def sessions(trades_, payout):
-    """Replay each UTC day through the owner's execution stops ($1 stake, -$10 / +$10 stops, 50-trade cap, no martingale)."""
+    """Replay each UTC day as a batch under the owner's limits ($1 stake, -$20 / +$30 stops, 100-trade cap, no martingale)."""
     sim = SessionSimulator(payout)
     days = defaultdict(list)
     for t in sorted(trades_, key=lambda t: t["ts"]):
@@ -62,8 +62,8 @@ def sessions(trades_, payout):
     if not res:
         return {"days": 0}
     return {"days": len(res), "avg_net": round(sum(r.net for r in res) / len(res), 3),
-            "loss_limit_days": sum(1 for r in res if r.stop == "daily_loss_limit"),
-            "profit_stop_days": sum(1 for r in res if r.stop == "profit_stop"),
+            "loss_limit_days": sum(1 for r in res if r.stop == "loss_limit"),
+            "profit_stop_days": sum(1 for r in res if r.stop == "profit_target"),
             "cap_days": sum(1 for r in res if r.stop == "trade_cap")}
 
 
