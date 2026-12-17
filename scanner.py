@@ -1100,11 +1100,17 @@ def refresh_learning_status(min_interval=120):
     def worker():
         try:
             for number in BATCH.awaiting_learning():
+                # A review JSON is written before the learning workflow finishes. Only the
+                # completion marker, written after the overlay has been saved, releases the next batch.
+                marker = _remote_store(f"learning/batch_reviews/batch-{number:04d}.complete.json")
+                completed = marker.load() if marker is not None else None
+                if not completed or not completed.get("completed"):
+                    continue
                 store = _remote_store(f"learning/batch_reviews/batch-{number:04d}.json")
                 data = store.load() if store is not None else None
                 if data:
-                    BATCH.set_learning_for(number, "reviewed", f"{data.get('verdict', 'done')} (strategies: {', '.join(r.get('strategy', '?') for r in data.get('reviews', [])) or 'none'})")
-                    logging.info("Learning review for batch %d: %s", number, data.get("verdict"))
+                    BATCH.set_learning_for(number, "reviewed", f"{data.get('verdict', 'done')} (strategies: {', '.join(r.get('strategy', '?') for r in data.get('reviews', [])) or 'none'}); learning workflow completed and overlay saved")
+                    logging.info("Learning workflow completed for batch %d: %s", number, data.get("verdict"))
         except Exception as exc:
             logging.warning("Could not read learning review status: %s", exc)
     threading.Thread(target=worker, daemon=True, name="learning-status").start()
@@ -1129,11 +1135,24 @@ def batch_housekeeping():
                     BATCH.mark_report_sent()
             elif (AUTO_START_REQUESTED and not AUTO_MODE and AUTO_TRADING_ALLOWED and ACCOUNT_MODE == "PRACTICE"
                   and not STRATEGY_SETTINGS.get(ACTIVE_STRATEGY, {}).get("signal_only")):
-                number = BATCH.begin_next()
-                if number:
-                    logging.warning("BATCH %d STARTED automatically (AUTO is still enabled).", number)
-                    telegram_send(f"📦 BATCH {number} STARTED — fixed {money(BATCH_STAKE)} stake, stop at -{money(BATCH_LOSS_LIMIT)} / +{money(BATCH_PROFIT_TARGET)} / {BATCH_MAX_TRADES} trades.")
-                    load_overlay()
+                # Never roll into another batch until the previous batch's complete learning
+                # workflow has finished and its resulting filter is loaded into memory.
+                learning_status = BATCH.learning_status_of(BATCH.number())
+                if learning_status != "reviewed":
+                    logging.info("BATCH %d remains closed: waiting for completed learning review (status=%s).",
+                                 BATCH.number(), learning_status)
+                else:
+                    store = _remote_store("learning/overlay.json")
+                    if store is None:
+                        raise RuntimeError("Cannot start next batch: learning overlay store is unavailable")
+                    overlay_data = store.load()  # synchronous: no race with the next batch's first scan
+                    OVERLAY = strategy_overlay.parse_overlay(overlay_data, ACTIVE_STRATEGY)
+                    number = BATCH.begin_next()
+                    if number:
+                        logging.warning("BATCH %d STARTED automatically after batch %d learning completed; overlay=%s.",
+                                        number, number - 1, OVERLAY["version"] if OVERLAY else "unchanged")
+                        telegram_send(f"📦 BATCH {number} STARTED — previous batch learning completed; fixed {money(BATCH_STAKE)} stake, stop at -{money(BATCH_LOSS_LIMIT)} / +{money(BATCH_PROFIT_TARGET)} / {BATCH_MAX_TRADES} trades.")
+
     except Exception:
         logging.exception("Batch housekeeping failed; trading stays blocked until the next successful pass.")
     try:
