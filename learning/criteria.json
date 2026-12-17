@@ -1,0 +1,14 @@
+{
+ "deterioration_alpha": 0.05,
+ "failing_expectancy": -0.05,
+ "failing_wilson_high_below_breakeven": true,
+ "max_drawdown_units": 15.0,
+ "min_expectancy": 0.03,
+ "min_profit_factor": 1.1,
+ "min_trades_failing": 100,
+ "min_trades_proven": 200,
+ "payout": 0.83,
+ "recent_window": 100,
+ "reference_min": 150,
+ "require_wilson_low_above_breakeven": true
+}

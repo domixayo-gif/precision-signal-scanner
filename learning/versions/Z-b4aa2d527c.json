@@ -1,0 +1,22 @@
+{
+ "family": "Z",
+ "hypothesis": "genesis: the live Strategy E rule as deployed (never validated)",
+ "id": "Z-b4aa2d527c",
+ "params": {
+  "blocked_assets": [],
+  "blocked_hours_utc": [],
+  "blocked_regimes": [],
+  "blocked_sessions": [],
+  "direction": "both",
+  "entry_mode": "zscore",
+  "expiry": 5,
+  "lookback": 15,
+  "max_adx": 100.0,
+  "max_efficiency": 1.0,
+  "min_speed": 0.6,
+  "rsi_extreme": 15.0,
+  "rsi_period": 14,
+  "z_threshold": 3.0
+ },
+ "parent": null
+}
