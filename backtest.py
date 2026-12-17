@@ -22,7 +22,7 @@ import sys
 import time
 
 from breakout_retest_filter import build_entry_signal
-from zscore_strategy import calculate_signal as calculate_zscore_signal
+from ema_strategy import calculate_signal as calculate_ema_signal
 from expiry_policy import (CANDIDATE_EXPIRIES, DEFAULT_EXPIRY, SHADOW_EXPIRIES, build_evidence)
 from fusion_strategy import calculate_signal as calculate_fusion_signal
 from market_conditions import describe_conditions
@@ -34,8 +34,8 @@ from trend_filter import classify_trend
 ENTRY_DELAY = 10          # seconds between the candle close and the order (live: ~10-60s)
 MAX_OPEN = 3
 # (1-minute window, 5-minute window) exactly as scanner.py requests them.
-WINDOWS = {"B": (60, 60), "M": (50, 0), "E": (60, 0), "F": (300, 100)}
-WARMUP = {"B": 60, "M": 50, "E": 60, "F": 300}
+WINDOWS = {"B": (60, 60), "M": (50, 0), "E": (300, 100), "F": (300, 100)}
+WARMUP = {"B": 60, "M": 50, "E": 300, "F": 300}
 
 
 def aggregate_5m(candles):
@@ -56,7 +56,7 @@ def _evaluate(strategy, asset, w1, w5):
     if strategy == "M":
         return calculate_momentum_signal(asset, w1, 60)
     if strategy == "E":
-        return calculate_zscore_signal(asset, w1, 60)
+        return calculate_ema_signal(asset, w1, 60, w5)
     if strategy == "F":
         return calculate_fusion_signal(asset, w1, w5, 60)
     candidate, _retest = build_entry_signal(asset, w1, 60)

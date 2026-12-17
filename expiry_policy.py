@@ -25,9 +25,9 @@ TRADEABLE_EXPIRIES = (1, 2, 3, 5)
 SHADOW_EXPIRIES = (1, 2, 3, 5, 6)
 
 # Existing safe configuration (identical to STRATEGY_SETTINGS in scanner.py).
-DEFAULT_EXPIRY = {"B": 2, "M": 1, "E": 5, "F": 2}
+DEFAULT_EXPIRY = {"B": 2, "M": 1, "E": 2, "F": 2}
 # Candidate expiries each strategy may be evaluated at (its own tested range).
-CANDIDATE_EXPIRIES = {"B": (2, 3, 5), "M": (1, 2, 3), "E": (3, 5), "F": (2, 3, 5)}
+CANDIDATE_EXPIRIES = {"B": (2, 3, 5), "M": (1, 2, 3), "E": (2, 3, 5), "F": (2, 3, 5)}
 
 MIN_TRAIN, MIN_TEST, MARGIN, TRAIN_FRACTION = 100, 50, 0.05, 0.6
 MAX_EVIDENCE_AGE_DAYS = 45

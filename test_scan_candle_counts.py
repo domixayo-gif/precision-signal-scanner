@@ -33,7 +33,8 @@ class ScanCandleCountTests(unittest.TestCase):
         with mock.patch.object(scanner, "fetch_candles", broker_like_candles), \
              mock.patch.object(scanner, "get_asset_names", lambda: ["EURUSD", "GBPUSD"]), \
              mock.patch.object(scanner, "ensure_connection", lambda: True), \
-             mock.patch.object(scanner, "REQUEST_PAUSE_SECONDS", 0):
+             mock.patch.object(scanner, "REQUEST_PAUSE_SECONDS", 0), \
+             mock.patch.object(scanner.EMA_TRADE_HISTORY, "record_scan_summary", lambda **k: None):
             scanner.IQ = object()
             scanner.ASSET_CURSOR = 0
             scanner.SCAN_IN_PROGRESS = True

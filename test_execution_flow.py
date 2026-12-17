@@ -213,6 +213,14 @@ class ExecutionFlowTests(unittest.TestCase):
         self.assertFalse(scanner.execute_signal(signal("EURUSD")))
         self.assertEqual(client.calls, [])
 
+    def test_strategy_e_signal_places_a_fixed_stake_order_and_is_recorded_in_the_batch(self):
+        scanner.ACTIVE_STRATEGY = "E"
+        client = FakeClient(reply=(True, 888)); scanner.IQ = client
+        self.assertTrue(scanner.execute_signal(dict(signal("EURUSD"), strategy="E", expiry_minutes=2)))
+        t = scanner.BATCH.current["trades"][0]
+        self.assertEqual((t["order_id"], t["stake"], t["strategy"], t["expiry"]), ("888", 1.0, "E", 2))
+        self.assertEqual(set(client.calls), {1.0})
+
     def test_accepted_order_is_recorded_in_the_batch_with_a_fixed_stake(self):
         client = FakeClient(reply=(True, 777)); scanner.IQ = client
         self.assertTrue(scanner.execute_signal(signal("EURUSD")))
