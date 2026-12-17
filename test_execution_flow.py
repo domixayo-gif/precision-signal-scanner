@@ -63,7 +63,11 @@ class ExecutionFlowTests(unittest.TestCase):
         scanner.LAST_SIGNAL_BY_ASSET.clear()
         scanner.TRADE_EXPOSURE = TradeExposureGuard(max_open_trades=3, expiry_seconds=120)
         scanner.SESSION_LEDGER = SessionLedger(); scanner.SESSION_LEDGER.start()
-        scanner.AUTO_SESSION_ACCEPTED = scanner.ORDER_ACCEPTED = scanner.ORDER_UNKNOWN = 0
+        scanner.ORDER_ACCEPTED = scanner.ORDER_UNKNOWN = 0
+        import tempfile as _tf
+        from batch_manager import BatchManager as _BM
+        scanner.BATCH = _BM(os.path.join(_tf.mkdtemp(), "batch_state.json"), store=None, instance_id="test")
+        scanner.OVERLAY = None
         scanner.CONSECUTIVE_ORDER_TIMEOUTS = 0
         self.results = []
         def fake_net(client, order_id, **kw):
@@ -112,8 +116,11 @@ class ExecutionFlowTests(unittest.TestCase):
         self.assertFalse(scanner.execute_signal(signal("EURUSD")))      # timed out at 0.2 s
         self.assertEqual(scanner.ORDER_UNKNOWN, 1)
         self.assertFalse(scanner.TRADE_EXPOSURE.can_open("EURUSD", time.time())[0])  # reserved
-        time.sleep(0.9)                                                  # late reply arrives
+        deadline = time.time() + 6
+        while scanner.ORDER_ACCEPTED < 1 and time.time() < deadline:     # late reply arrives (poll: robust on a loaded machine)
+            time.sleep(0.05)
         self.assertEqual(scanner.ORDER_ACCEPTED, 1)
+        self.assertEqual((scanner.BATCH.summary()["accepted"], scanner.BATCH.current["trades"][0]["state"] in ("open", "lost")), (1, True))
         self.assertIn("4242", [t.order_id for t in scanner.TRADE_EXPOSURE.open_trades.values()] + [str(r) for r in self.results])
         self.assertEqual(scanner.SESSION_LEDGER.accepted, 1)
         self.assertEqual(len(client.calls), 1)                           # never re-sent
@@ -121,9 +128,13 @@ class ExecutionFlowTests(unittest.TestCase):
     def test_late_rejection_releases_reservation(self):
         client = FakeClient(delay=0.5, reply=(False, "rejected")); scanner.IQ = client
         scanner.execute_signal(signal("EURUSD"))
-        time.sleep(0.9)
+        self.assertEqual(scanner.BATCH.summary()["accepted"], 1)         # the unknown request is reserved and counted meanwhile
+        deadline = time.time() + 6
+        while scanner.BATCH.summary()["accepted"] and time.time() < deadline:
+            time.sleep(0.05)
         self.assertTrue(scanner.TRADE_EXPOSURE.can_open("EURUSD", time.time())[0])
         self.assertEqual(scanner.ORDER_ACCEPTED, 0)
+        self.assertEqual(scanner.BATCH.summary()["accepted"], 0)         # a provably rejected late reply frees the reservation
 
     def test_no_reply_found_in_broker_history(self):
         rows = [{"id": [9001], "amount": scanner.STAKE, "direction": "call",
@@ -145,6 +156,8 @@ class ExecutionFlowTests(unittest.TestCase):
         self.assertEqual(scanner.ORDER_ACCEPTED, 0)
         self.assertTrue(any("ORDER UNKNOWN" in m for m in self.sent))
         self.assertTrue(scanner.TRADE_EXPOSURE.can_open("EURUSD", time.time())[0])
+        s = scanner.BATCH.summary()                       # unknown outcome = a counted, full-stake loss (never forgotten)
+        self.assertEqual((s["accepted"], s["unverified"], s["net"], s["open"]), (1, 1, -1.0, 0))
 
     def test_orders_off_places_nothing(self):
         scanner.AUTO_TRADING_ALLOWED = False
@@ -158,16 +171,69 @@ class ExecutionFlowTests(unittest.TestCase):
             self.assertFalse(scanner.execute_signal(signal("EURUSD")))
         self.assertEqual(client.calls, [])
 
-    def test_daily_loss_limit_blocks_orders(self):
-        import tempfile, os
-        from risk_limits import DailyLossTracker
-        d = tempfile.mkdtemp()
-        tracker = DailyLossTracker(os.path.join(d, "x.json"), 3)
-        tracker.record(-3)
-        with mock.patch.object(scanner, "DAILY", tracker):
-            client = FakeClient(); scanner.IQ = client
-            self.assertFalse(scanner.execute_signal(signal("EURUSD")))
+    def test_batch_loss_limit_blocks_orders(self):
+        scanner.BATCH.reserve("seed", {"strategy": "F", "asset": "X", "direction": "call", "expiry": 1})
+        scanner.BATCH.confirm("seed", "o-seed")
+        for n in range(20):
+            if n:
+                scanner.BATCH.reserve(f"s{n}", {"strategy": "F", "asset": "X", "direction": "call", "expiry": 1})
+                scanner.BATCH.confirm(f"s{n}", f"o{n}")
+            scanner.BATCH.record_result("o-seed" if n == 0 else f"o{n}", -1.0)
+        self.assertEqual(scanner.BATCH.summary()["net"], -20.0)
+        client = FakeClient(); scanner.IQ = client
+        self.assertFalse(scanner.execute_signal(signal("EURUSD")))
         self.assertEqual(client.calls, [])
+
+    def test_end_to_end_every_trade_loses_stops_at_20_with_a_flat_1_dollar_stake(self):
+        client = FakeClient(reply=(True, 5000)); scanner.IQ = client
+        ids = iter(range(5000, 6000))
+        client.buy_by_raw_expirations = lambda stake, *a: (client.calls.append(stake), (True, next(ids)))[1]
+        placed = 0
+        for i in range(60):
+            deadline = time.time() + 5
+            while scanner.TRADE_EXPOSURE.count(time.time()) > 0 and time.time() < deadline:
+                time.sleep(0.01)                     # let the previous result thread finish
+            sig = signal("EURUSD" if i % 2 else "GBPUSD")
+            sig["candle_time"] = int(time.time()) - 5 - i      # a fresh candle each time
+            placed += bool(scanner.execute_signal(sig))
+            scanner._handle_cap_and_target()
+        deadline = time.time() + 5
+        while scanner.BATCH.open_stake() and time.time() < deadline:
+            time.sleep(0.01)
+        s = scanner.BATCH.summary()
+        self.assertEqual((s["accepted"], s["losses"], s["net"]), (20, 20, -20.0))
+        self.assertEqual(len(client.calls), 20)
+        self.assertEqual(set(client.calls), {1.0})           # never a different stake after losses: no martingale
+        self.assertEqual(scanner.BATCH.current["stop_reason"], "loss_limit")
+        self.assertIn(s["status"], ("closing",))
+
+    def test_unreadable_batch_state_blocks_orders(self):
+        scanner.BATCH.error = "shared state unreadable"
+        client = FakeClient(); scanner.IQ = client
+        self.assertFalse(scanner.execute_signal(signal("EURUSD")))
+        self.assertEqual(client.calls, [])
+
+    def test_accepted_order_is_recorded_in_the_batch_with_a_fixed_stake(self):
+        client = FakeClient(reply=(True, 777)); scanner.IQ = client
+        self.assertTrue(scanner.execute_signal(signal("EURUSD")))
+        t = scanner.BATCH.current["trades"][0]
+        self.assertEqual((t["order_id"], t["stake"], t["strategy"]), ("777", 1.0, "F"))
+        self.assertEqual(scanner.BATCH.summary()["accepted"], 1)
+
+    def test_rejected_order_does_not_count_against_the_batch(self):
+        client = FakeClient(reply=(False, "asset closed")); scanner.IQ = client
+        self.assertFalse(scanner.execute_signal(signal("EURUSD")))
+        self.assertEqual(scanner.BATCH.summary()["accepted"], 0)
+        self.assertEqual(scanner.BATCH.open_stake(), 0.0)
+
+    def test_learned_filter_can_only_skip_a_signal(self):
+        import strategy_overlay
+        scanner.OVERLAY = strategy_overlay.parse_overlay(
+            {"strategy": "F", "status": "promoted", "version": "V-1", "filters": {"blocked_assets": ["EURUSD"]}}, "F")
+        client = FakeClient(reply=(True, 5)); scanner.IQ = client
+        self.assertFalse(scanner.execute_signal(signal("EURUSD")))
+        self.assertEqual(client.calls, [])
+        self.assertEqual(scanner.BATCH.summary()["accepted"], 0)
 
     def test_real_mode_with_wrong_broker_account_places_nothing(self):
         # Scanner expects REAL but the broker reports PRACTICE: the real mode check must refuse.

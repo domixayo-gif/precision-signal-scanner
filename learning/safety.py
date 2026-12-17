@@ -2,16 +2,16 @@
 
 The learning loop can only produce *signal parameters*. It cannot touch execution. Three independent defences:
  1. validate_params(): a strict whitelist with ranges. Anything unknown (stake, martingale, account, limit, cap ...) is refused.
- 2. INVARIANTS + verify_scanner_invariants(): the owner's execution limits are asserted against the real scanner source,
-    and the engine refuses to run a cycle if they have drifted.
- 3. SessionSimulator: every simulated session obeys the same $1 stake / $10 loss / $10 profit stop / 50-trade cap, no martingale.
+ 2. INVARIANTS + verify_scanner_invariants(): the owner's execution limits ($1 stake, -$20 / +$30 / 100-trade batches,
+    PRACTICE only) are asserted against the real source (batch_manager.py, scanner.py); a cycle refuses to run if they drifted.
+ 3. SessionSimulator: every simulated batch obeys the same $1 stake / -$20 loss / +$30 profit / 100-trade limits, no martingale.
 """
 import os
 import re
 from dataclasses import dataclass
 
-INVARIANTS = {"stake": 1.0, "daily_loss_limit": 10.0, "profit_stop": 10.0, "trade_cap": 50,
-              "martingale": False, "real_money": False}
+INVARIANTS = {"stake": 1.0, "batch_loss_limit": 20.0, "batch_profit_target": 30.0, "batch_max_trades": 100,
+              "practice_only": True, "martingale": False, "real_money": False}
 
 
 class SafetyViolation(Exception):
@@ -88,18 +88,21 @@ def verify_scanner_invariants(repo_dir):
             problems.append(f"cannot read {name}")
             return ""
 
-    account, scanner = read("account_mode.py"), read("scanner.py")
+    account, scanner, batch = read("account_mode.py"), read("scanner.py"), read("batch_manager.py")
     checks = [
         (account, r"DEFAULT_STAKE\s*=\s*1\.0\b", "fixed stake default is no longer $1"),
-        (account, r"DEFAULT_DAILY_LOSS_LIMIT\s*=\s*10\.0\b", "daily loss limit default is no longer $10"),
-        (scanner, r'"MAX_TRADES_PER_AUTO_SESSION",\s*"50"', "trade cap default is no longer 50"),
-        (scanner, r'"RUN_PROFIT_TARGET",\s*"10"', "profit stop default is no longer $10"),
+        (batch, r"^BATCH_STAKE\s*=\s*1\.0\b", "batch stake is no longer $1"),
+        (batch, r"^BATCH_LOSS_LIMIT\s*=\s*20\.0\b", "batch loss limit is no longer $20"),
+        (batch, r"^BATCH_PROFIT_TARGET\s*=\s*30\.0\b", "batch profit target is no longer $30"),
+        (batch, r"^BATCH_MAX_TRADES\s*=\s*100\b", "batch trade cap is no longer 100"),
+        (batch, r"^PRACTICE_ONLY\s*=\s*True\b", "batch trading is no longer PRACTICE-only"),
         (scanner, r"order_stake\s*=\s*STAKE", "order stake is no longer the fixed STAKE"),
+        (scanner, r"BATCH\.reserve\(", "orders are no longer reserved in the batch before they are sent"),
     ]
     for source, pattern, message in checks:
-        if source and not re.search(pattern, source):
+        if source and not re.search(pattern, source, re.MULTILINE):
             problems.append(message)
-    for source in (scanner,):
+    for source in (scanner, batch):
         if re.search(r"(?i)martingale\s*=\s*True|stake\s*\*=|stake\s*=\s*stake\s*\*", source):
             problems.append("stake multiplication detected")
     return problems
@@ -122,14 +125,17 @@ class SessionSimulator:
             raise SafetyViolation("stake is fixed at $1")
 
     def run(self, results):
+        """Play one batch: stops at -$20, +$30 or 100 trades (the first to occur). Fixed $1 stake, no martingale."""
         net, count = 0.0, 0
         for r in results:
-            if count >= INVARIANTS["trade_cap"]:
+            if count >= INVARIANTS["batch_max_trades"]:
                 return SessionResult(count, round(net, 2), "trade_cap")
             count += 1
             net += self.payout * self.stake if r == "win" else (-self.stake if r == "loss" else 0.0)
-            if net <= -INVARIANTS["daily_loss_limit"]:
-                return SessionResult(count, round(net, 2), "daily_loss_limit")
-            if net >= INVARIANTS["profit_stop"]:
-                return SessionResult(count, round(net, 2), "profit_stop")
+            if net <= -INVARIANTS["batch_loss_limit"]:
+                return SessionResult(count, round(net, 2), "loss_limit")
+            if net >= INVARIANTS["batch_profit_target"]:
+                return SessionResult(count, round(net, 2), "profit_target")
+        if count >= INVARIANTS["batch_max_trades"]:
+            return SessionResult(count, round(net, 2), "trade_cap")
         return SessionResult(count, round(net, 2), "end_of_data")
