@@ -68,7 +68,7 @@ def _evaluate(strategy, asset, w1, w5):
     return candidate, ""
 
 
-def replay(strategy, asset, candles, expiries=SHADOW_EXPIRIES, start_index=None, end_index=None):
+def replay(strategy, asset, candles, expiries=SHADOW_EXPIRIES, start_index=None, end_index=None, diagnostics=None):
     """Replay one asset. Returns a list of signal dicts, each with per-expiry outcomes."""
     strategy = strategy.upper()
     candles = sorted(candles, key=lambda c: int(c["from"]))
@@ -79,23 +79,40 @@ def replay(strategy, asset, candles, expiries=SHADOW_EXPIRIES, start_index=None,
     i0 = WARMUP[strategy] if start_index is None else start_index
     i1 = len(candles) - 1 if end_index is None else min(end_index, len(candles) - 1)
     signals, seen = [], set()
+    diag = diagnostics if isinstance(diagnostics, dict) else None
+    if diag is not None:
+        diag.update({"candles_considered": 0, "missing_next_candle": 0, "non_contiguous_window": 0,
+                     "no_signal": 0, "rejections": {}, "duplicate_suppressed": 0,
+                     "missing_expiry_candle": 0, "signals_emitted": 0})
     for i in range(i0, i1):
+        if diag is not None:
+            diag["candles_considered"] += 1
         cur = candles[i]
         close_ts = int(cur["from"]) + 60
         nxt = by_from.get(close_ts)
         if nxt is None:
+            if diag is not None:
+                diag["missing_next_candle"] += 1
             continue                                      # gap: cannot enter at the next open
         w1 = candles[max(0, i - w1n + 1): i + 1]
         # Never calculate indicators across a missing 1-minute bar (e.g. weekend/session gaps).
         if len(w1) != w1n or any(int(w1[j]["from"]) - int(w1[j - 1]["from"]) != 60 for j in range(1, len(w1))):
+            if diag is not None:
+                diag["non_contiguous_window"] += 1
             continue
         k = bisect.bisect_right(five_ends, close_ts)      # only 5m candles that have ENDED
         w5 = five[max(0, k - w5n): k] if w5n else []
         signal, _reason = _evaluate(strategy, asset, w1, w5)
         if not signal:
+            if diag is not None:
+                diag["no_signal"] += 1
+                reason = str(_reason or "strategy returned no signal")
+                diag["rejections"][reason] = diag["rejections"].get(reason, 0) + 1
             continue
         stamp = (asset, signal.get("candle_time"), signal.get("direction"))
         if stamp in seen:
+            if diag is not None:
+                diag["duplicate_suppressed"] += 1
             continue
         seen.add(stamp)
         entry_ts = close_ts + ENTRY_DELAY
@@ -105,6 +122,8 @@ def replay(strategy, asset, candles, expiries=SHADOW_EXPIRIES, start_index=None,
             target = calculate_raw_expiry(entry_ts, minutes)
             exit_candle = by_from.get(target - 60)
             if exit_candle is None:
+                if diag is not None:
+                    diag["missing_expiry_candle"] += 1
                 continue
             exit_price = float(exit_candle["close"])
             if exit_price == entry_price:
@@ -115,6 +134,8 @@ def replay(strategy, asset, candles, expiries=SHADOW_EXPIRIES, start_index=None,
         conditions = describe_conditions(w1, w5)
         signals.append({"strategy": strategy, "asset": asset, "ts": entry_ts, "direction": signal["direction"],
                         "regime": conditions.get("regime", ""), "conditions": conditions, "shadow": shadow})
+        if diag is not None:
+            diag["signals_emitted"] += 1
     return signals
 
 
