@@ -169,7 +169,7 @@ class SignalJournal:
             if self._revision == revision:
                 self.dirty = False
 
-    def record_signal(self, signal, conditions, decision, confidence, entry_price, analysis_timeframe, now=None):
+    def record_signal(self, signal, conditions, decision, confidence, entry_price, analysis_timeframe, now=None, force=False):
         """Register a signal immediately, before any order can depend on it."""
         now = float(now if now is not None else self.clock())
         entry_price = float(entry_price)
@@ -178,7 +178,7 @@ class SignalJournal:
             if key in self._keys:
                 return self._keys[key]
             bucket = (signal.get("strategy"), int(now) // 3600)
-            if self.max_per_hour and self._hourly.get(bucket, 0) >= self.max_per_hour:
+            if self.max_per_hour and self._hourly.get(bucket, 0) >= self.max_per_hour and not force:
                 return None
             self._hourly = {k: v for k, v in self._hourly.items() if k[1] >= bucket[1] - 1}
             self._hourly[bucket] = self._hourly.get(bucket, 0) + 1
@@ -203,6 +203,10 @@ class SignalJournal:
             self._keys[key] = jid
             self._mark_dirty()
             return jid
+
+    def get_row(self, jid):
+        with self._lock:
+            return self.pending.get(str(jid)) or next((r for r in reversed(self.rows) if r.get("id") == str(jid)), None)
 
     def mark_traded(self, jid, order_id, expiry_minutes, stake):
         with self._lock:
