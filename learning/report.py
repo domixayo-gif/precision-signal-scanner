@@ -1,6 +1,8 @@
 """Plain-language reports: what was learned, what was tested, what changed. Generated from the ledger, so they cannot drift."""
 import time
 
+from learning.safety import INVARIANTS
+
 
 def _pct(x):
     return "n/a" if x is None else f"{x:.1%}"
