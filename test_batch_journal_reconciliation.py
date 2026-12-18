@@ -40,7 +40,7 @@ class BatchJournalReconciliationTests(unittest.TestCase):
     def test_repairs_missing_order_link_and_settled_result_from_batch_truth(self):
         journal = FakeJournal([{"id": "j1", "trade": None}])
         result = reconcile_batch_journal([batch_trade()], journal)
-        self.assertEqual(result, {"checked": 1, "repaired_order_links": 1, "repaired_results": 1})
+        self.assertEqual(result, {"checked": 1, "repaired_order_links": 1, "repaired_results": 1, "unlinked_settled": 0})
         self.assertEqual(journal.get_row("j1")["trade"], {
             "order_id": "o1", "expiry": 2, "stake": 1.0, "outcome": "WIN", "net": 0.83,
         })
@@ -50,11 +50,26 @@ class BatchJournalReconciliationTests(unittest.TestCase):
             "order_id": "o1", "expiry": 2, "stake": 1.0, "outcome": "WIN", "net": 0.83,
         }}])
         result = reconcile_batch_journal([batch_trade()], journal)
-        self.assertEqual(result, {"checked": 1, "repaired_order_links": 0, "repaired_results": 0})
+        self.assertEqual(result, {"checked": 1, "repaired_order_links": 0, "repaired_results": 0, "unlinked_settled": 0})
 
-    def test_missing_journal_row_blocks_reconciliation(self):
+    def test_settled_trade_with_missing_journal_row_is_quarantined_not_used_for_learning(self):
+        result = reconcile_batch_journal([batch_trade()], FakeJournal([]))
+        self.assertEqual(result, {
+            "checked": 1, "repaired_order_links": 0, "repaired_results": 0, "unlinked_settled": 1,
+        })
+
+    def test_settled_trade_with_missing_journal_id_is_quarantined(self):
+        result = reconcile_batch_journal([batch_trade(journal_id="")], FakeJournal([]))
+        self.assertEqual(result["unlinked_settled"], 1)
+        self.assertEqual(result["checked"], 1)
+
+    def test_missing_journal_row_for_open_trade_still_blocks_reconciliation(self):
         with self.assertRaisesRegex(BatchJournalReconciliationError, "is missing"):
-            reconcile_batch_journal([batch_trade()], FakeJournal([]))
+            reconcile_batch_journal([batch_trade(state="open", profit=None)], FakeJournal([]))
+
+    def test_unlinked_settled_trade_without_realised_net_still_blocks_reconciliation(self):
+        with self.assertRaisesRegex(BatchJournalReconciliationError, "incomplete"):
+            reconcile_batch_journal([batch_trade(journal_id="", profit=None)], FakeJournal([]))
 
     def test_mismatched_order_id_is_never_overwritten(self):
         journal = FakeJournal([{"id": "j1", "trade": {
