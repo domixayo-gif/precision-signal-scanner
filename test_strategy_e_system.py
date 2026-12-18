@@ -339,6 +339,19 @@ class JournalPreOrderPersistenceTests(unittest.TestCase):
             self.assertFalse(scanner.set_auto(True, persist=False))
             self.assertFalse(scanner.AUTO_MODE)
 
+    def test_journal_publication_does_not_overwrite_remote_before_restore(self):
+        journal = SignalJournal(os.path.join(tempfile.mkdtemp(), "journal.json"), expiries=(2,), max_per_hour=0)
+        decision = types.SimpleNamespace(expiry=2, reason="test", source="test", avoid=False)
+        sig = {"strategy": "E", "asset": "EURUSD", "direction": "call", "candle_time": 1000}
+        journal.record_signal(sig, {}, decision, 0.5, 1.1, "1m", now=1200, force=True)
+        class Store:
+            def save(self, snapshot): raise AssertionError("must not overwrite before restore")
+        with mock.patch.object(scanner, "JOURNAL", journal), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \
+             mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), mock.patch.object(scanner, "JOURNAL_REMOTE_READY", False), \
+             mock.patch.object(scanner, "JOURNAL_REMOTE_LOAD_ERROR", "remote read failed"), mock.patch.object(scanner, "_remote_store", lambda path: Store()):
+            scanner.publish_journal()
+        self.assertTrue(journal.dirty)
+
     def test_remote_restore_failure_blocks_order_persistence(self):
         journal = SignalJournal(os.path.join(tempfile.mkdtemp(), "journal.json"), expiries=(2,), max_per_hour=0)
         decision = types.SimpleNamespace(expiry=2, reason="test", source="test", avoid=False)
