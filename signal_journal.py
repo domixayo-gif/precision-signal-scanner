@@ -15,6 +15,7 @@ from order_expiry import calculate_raw_expiry
 
 UNKNOWN_AFTER_SECONDS = 180
 MAX_DECISION_ROWS = 5000
+MAX_DECISIONS_PER_DAY = 2000
 
 
 def shadow_result(direction, entry_price, exit_price):
@@ -48,6 +49,17 @@ class SignalJournal:
         self.dirty = True
         self._revision += 1
 
+    def _trim_decisions(self):
+        by_day = {}
+        for item in sorted(self.decisions, key=lambda d: int(d.get("ts") or 0)):
+            day = time.strftime("%Y-%m-%d", time.gmtime(int(item.get("ts") or 0)))
+            by_day.setdefault(day, []).append(item)
+        kept = []
+        for day_rows in by_day.values():
+            kept.extend(day_rows[-MAX_DECISIONS_PER_DAY:])
+        self.decisions = sorted(kept, key=lambda d: int(d.get("ts") or 0))[-MAX_DECISION_ROWS:]
+        self._decision_ids = {str(d.get("id")) for d in self.decisions if d.get("id")}
+
     def _index_row(self, row, pending=False):
         jid = str(row.get("id") or "")
         if not jid:
@@ -72,8 +84,8 @@ class SignalJournal:
             with open(self.path, encoding="utf-8") as handle:
                 data = json.load(handle)
             self.rows = list(data.get("rows", []))[-self.max_rows:]
-            self.decisions = list(data.get("decisions", []))[-MAX_DECISION_ROWS:]
-            self._decision_ids = {str(d.get("id")) for d in self.decisions if d.get("id")}
+            self.decisions = list(data.get("decisions", []))
+            self._trim_decisions()
             for row in self.rows:
                 self._index_row(row)
             for row in list(data.get("pending", []))[-self.max_rows:]:
@@ -130,10 +142,10 @@ class SignalJournal:
                     self.decisions.append(dict(decision))
                     self._decision_ids.add(did)
                     decision_changed = True
-            if len(self.decisions) > MAX_DECISION_ROWS:
-                self.decisions = sorted(self.decisions, key=lambda d: int(d.get("ts") or 0))[-MAX_DECISION_ROWS:]
-                self._decision_ids = {str(d.get("id")) for d in self.decisions if d.get("id")}
-                decision_changed = True
+            if decision_changed:
+                before = len(self.decisions)
+                self._trim_decisions()
+                decision_changed = decision_changed or len(self.decisions) != before
             if changed:
                 completed, pending = [], {}
                 self._hourly = {}
@@ -220,9 +232,7 @@ class SignalJournal:
                 return False
             self.decisions.append(item)
             self._decision_ids.add(did)
-            if len(self.decisions) > MAX_DECISION_ROWS:
-                self.decisions = sorted(self.decisions, key=lambda d: int(d.get("ts") or 0))[-MAX_DECISION_ROWS:]
-                self._decision_ids = {str(d.get("id")) for d in self.decisions if d.get("id")}
+            self._trim_decisions()
             self._mark_dirty()
             return True
 
