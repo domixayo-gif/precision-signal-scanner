@@ -62,7 +62,7 @@ def _status_freshness(status, now, stale_after_minutes):
                 "reason": "status timestamp is missing or invalid"}
 
 
-def build_observability_report(batches, journal_rows, status=None, now=None, stale_after_minutes=15):
+def build_observability_report(batches, journal_rows, status=None, now=None, stale_after_minutes=15, scan_decisions=None):
     """Use closed broker batch archives as the source of truth; status is shown only with freshness."""
     from learning.broker_evidence import build_executed_evidence
     now = now or datetime.now(timezone.utc)
@@ -97,6 +97,22 @@ def build_observability_report(batches, journal_rows, status=None, now=None, sta
             "orders": status.get("orders"),
             "last_scan": status.get("last_scan"),
         }
+    decision_rows = list(scan_decisions or [])
+    decision_status = defaultdict(int)
+    decision_strategies = defaultdict(int)
+    rejection_reasons = defaultdict(int)
+    for decision in decision_rows:
+        decision_status[str(decision.get("status") or "unknown")] += 1
+        decision_strategies[str(decision.get("strategy") or "unknown")] += 1
+        if str(decision.get("status") or "").lower() == "rejected":
+            rejection_reasons[str(decision.get("reason") or "unspecified")] += 1
+    decision_history = {
+        "total": len(decision_rows),
+        "by_status": dict(sorted(decision_status.items())),
+        "by_strategy": dict(sorted(decision_strategies.items())),
+        "top_rejection_reasons": dict(sorted(rejection_reasons.items(), key=lambda item: (-item[1], item[0]))[:20]),
+        "recent": sorted(decision_rows, key=lambda d: int(d.get("ts") or 0))[-100:],
+    }
     return {
         "schema": 1,
         "source": "settled trades from closed bot-state batch archives; status snapshot is separate and freshness-labelled",
@@ -105,6 +121,7 @@ def build_observability_report(batches, journal_rows, status=None, now=None, sta
                         for strategy in sorted({t.get("strategy") for t in trades if t.get("strategy")})},
         "breakdowns": {dimension: _breakdown(trades, dimension) for dimension in DIMENSIONS},
         "data_quality": quality,
+        "scan_decision_history": decision_history,
         "duplicate_orders": evidence["duplicate_orders"],
         "status_freshness": _status_freshness(status, now, stale_after_minutes),
         "last_known_status": safe_status,
