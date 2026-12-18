@@ -36,7 +36,7 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 ### Phase 2 — complete and durable data capture
 - [x] Ensure every accepted broker order has a non-empty, durable journal ID before execution.
 - [x] Persist pending journal rows as well as completed shadow rows, so a restart cannot lose the signal-to-order link.
-- [x] Rebuild pending order mappings after restart.\n- [x] Restore today's and yesterday's remote journal shards synchronously before AUTO can place orders.\n- [ ] Reconcile restored pending order mappings against batch state.
+- [x] Rebuild pending order mappings after restart.\n- [x] Restore today's and yesterday's remote journal shards synchronously before AUTO can place orders.\n- [x] Reconcile restored pending order mappings against the active batch before AUTO can start; repair missing journal links/results from batch truth, reject conflicting IDs/results, restore every active-batch signal day, and persist repairs before marking the journal ready.
 - [x] Serialize scanner journal snapshot-and-write operations and publish detached snapshots to prevent stale local writes from overwriting newer rows.\n- [ ] Verify scanner and learning-workflow branch writes under simultaneous cross-process contention.
 - [ ] Reconcile every settled batch trade to exactly one broker order and one signal record where available.
 - [x] Report missing and mismatched journal/order links separately; preserve the broker result as authoritative.\n- [ ] Quarantine conflicting records for manual investigation; never silently treat missing data as a loss or a win.
