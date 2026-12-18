@@ -27,7 +27,7 @@ class ProductionReplayTests(unittest.TestCase):
 
     def test_records_missing_minutes_without_rejecting_other_complete_sessions(self):
         rows = candles()
-        rows[2]["from"] += 60
+        rows.pop(2)
         result = production_replay.validate_candles(rows)
         self.assertTrue(result["valid"])
         self.assertEqual(result["gap_count"], 1)
