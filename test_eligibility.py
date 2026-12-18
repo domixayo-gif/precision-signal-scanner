@@ -35,6 +35,18 @@ class StrategyEligibilityTests(unittest.TestCase):
         self.assertTrue(result["stability"]["stable"])
         self.assertEqual(result["data_quality"]["link_coverage"], 1.0)
 
+    def test_incomplete_realised_net_never_looks_like_complete_eligibility_evidence(self):
+        rows = make_trades()
+        rows[0]["profit"] = None
+        result = evaluate_strategy(rows, is_incumbent=True)
+        self.assertEqual(result["status"], "forward_testing")
+        self.assertFalse(result["summary"]["net_values_complete"])
+        self.assertIsNone(result["summary"]["net"])
+        self.assertIsNone(result["summary"]["expectancy"])
+        self.assertIsNone(result["summary"]["profit_factor"])
+        self.assertIsNone(result["summary"]["max_drawdown"])
+        self.assertEqual(result["data_quality"]["missing_realised_net"], 1)
+
     def test_candidate_without_same_day_incumbent_comparison_is_not_eligible(self):
         result = evaluate_strategy(make_trades())
         self.assertEqual(result["status"], "forward_testing")
