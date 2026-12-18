@@ -80,6 +80,23 @@ def load_journal_rows(patterns):
     return sorted(rows.values(), key=lambda r: r.get("ts", 0))
 
 
+def load_journal_decisions(patterns):
+    """Load deduplicated persisted scan decisions from local and daily bot-state journal shards."""
+    decisions = {}
+    for pattern in patterns or []:
+        for path in sorted(glob.glob(pattern)):
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    payload = json.load(handle)
+                    for decision in payload.get("decisions", []):
+                        did = str(decision.get("id") or "")
+                        if did:
+                            decisions[did] = decision
+            except (OSError, ValueError, AttributeError):
+                continue
+    return sorted(decisions.values(), key=lambda d: (int(d.get("ts") or 0), str(d.get("id") or "")))
+
+
 def observations(rows, strategy, expiry):
     """Signals of ONE strategy with their measured outcome at its traded expiry."""
     out = []
@@ -771,8 +788,10 @@ def review_pending_batches(state_dir, batches_dir, journal_patterns, repo_dir=".
     active_strategy = eligibility.load_active_strategy(active_strategy_file) if active_strategy_file else ""
     eligibility_report = eligibility.build_eligibility_report(batches, rows, active_strategy, criteria)
     status_snapshot = observability.load_status(status_file)
+    scan_decisions = load_journal_decisions(journal_patterns)
     observability_report = observability.build_observability_report(
-        batches, rows, status_snapshot, now=datetime.fromtimestamp(now, timezone.utc))
+        batches, rows, status_snapshot, now=datetime.fromtimestamp(now, timezone.utc),
+        scan_decisions=scan_decisions)
     with open(os.path.join(state_dir, "strategy_eligibility.json"), "w", encoding="utf-8") as handle:
         json.dump(eligibility_report, handle, indent=1, sort_keys=True, default=str)
     with open(os.path.join(state_dir, "observability.json"), "w", encoding="utf-8") as handle:
