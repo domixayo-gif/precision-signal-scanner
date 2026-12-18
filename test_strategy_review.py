@@ -92,7 +92,9 @@ class Env(unittest.TestCase):
                                "state": {"win": "won", "loss": "lost", "draw": "draw"}[outcome],
                                "stake": 1.0, "profit": profit, "strategy": strategy, "asset": row["asset"],
                                "direction": row["direction"], "expiry": expiry, "regime": row["regime"],
-                               "hour": time.gmtime(row["ts"]).tm_hour})
+                               "hour": time.gmtime(row["ts"]).tm_hour,
+                               "reserved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(row["ts"])),
+                               "settled_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(row["ts"] + expiry * 60))})
             if trades:
                 record = {"batch": batch_number, "status": "closed", "stop_reason": "profit_target",
                           "net": round(sum(t["profit"] for t in trades), 2), "trades": trades}
