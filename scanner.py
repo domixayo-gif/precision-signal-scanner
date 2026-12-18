@@ -14,6 +14,7 @@ from risk_limits import DailyLossTracker
 from batch_manager import BatchManager, BATCH_STAKE, BATCH_LOSS_LIMIT, BATCH_PROFIT_TARGET, BATCH_MAX_TRADES
 import strategy_overlay
 import journal_persistence
+from batch_journal_reconciliation import reconcile_batch_journal
 import uuid
 from remote_state import GitHubFileStore
 from momentum_strategy import calculate_signal as calculate_momentum_signal
@@ -253,7 +254,7 @@ def persist_signal_before_order(signal):
     if not jid:
         return False
     try:
-        if remote_journal_configured() and (not GITHUB_TOKEN or not GITHUB_REPOSITORY or not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR):
+        if not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR:
             logging.error("Refusing order: remote signal journal was not restored successfully: %s", JOURNAL_REMOTE_LOAD_ERROR or "load not complete")
             return False
         with JOURNAL_PUBLISH_LOCK:
@@ -296,7 +297,7 @@ def queue_auto_signal(signal, expected_generation=None):
     with STATE_LOCK:
         if (not AUTO_MODE or expected_generation is None
                 or expected_generation != AUTO_SESSION_GENERATION
-                or (remote_journal_configured() and (not GITHUB_TOKEN or not GITHUB_REPOSITORY or not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR))):
+                or not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR):
             return False
         queued = dict(signal)
         queued["_auto_generation"] = expected_generation
@@ -1256,7 +1257,7 @@ def batch_housekeeping():
                 if telegram_send(BATCH.build_report()):
                     BATCH.mark_report_sent()
             elif (AUTO_START_REQUESTED and not AUTO_MODE and AUTO_TRADING_ALLOWED and ACCOUNT_MODE == "PRACTICE"
-                  and (not remote_journal_configured() or (GITHUB_TOKEN and GITHUB_REPOSITORY and JOURNAL_REMOTE_READY and not JOURNAL_REMOTE_LOAD_ERROR))
+                  and JOURNAL_REMOTE_READY and not JOURNAL_REMOTE_LOAD_ERROR
                   and not STRATEGY_SETTINGS.get(ACTIVE_STRATEGY, {}).get("signal_only")):
                 # Never roll into another batch until the previous batch's complete learning
                 # workflow has finished and its resulting filter is loaded into memory.
@@ -1680,7 +1681,7 @@ def set_auto(enabled, reason="", persist=True, resumable=False):
     clears the saved "AUTO wanted" flag, so a safety stop is never undone automatically."""
     global AUTO_MODE, AUTO_SESSION_GENERATION, AUTO_STOP_REASON, AUTO_START_REQUESTED
     enabled = bool(enabled)
-    if enabled and remote_journal_configured() and (not GITHUB_TOKEN or not GITHUB_REPOSITORY or not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR):
+    if enabled and (not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR):
         telegram_send("🛑 AUTO start refused: the saved signal journal has not been restored. No untracked orders will be placed.")
         logging.error("AUTO start refused because remote signal journal is unavailable: %s", JOURNAL_REMOTE_LOAD_ERROR or "not loaded")
         return False
@@ -2160,34 +2161,57 @@ def publish_journal():
     threading.Thread(target=worker, daemon=True, name="journal-publisher").start()
 
 
+def _required_journal_days():
+    """Include the dates of every trade in the active batch, even if a batch spans several days."""
+    days = {
+        time.strftime("%Y-%m-%d", time.gmtime(time.time())),
+        time.strftime("%Y-%m-%d", time.gmtime(time.time() - 86400)),
+    }
+    for trade in BATCH.current.get("trades", []):
+        raw = trade.get("reserved_at")
+        if not raw:
+            continue
+        try:
+            stamp = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            days.add(stamp.astimezone(timezone.utc).strftime("%Y-%m-%d"))
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return sorted(days)
+
+
 def load_remote_journal():
-    """Synchronously restore today's and yesterday's shards before AUTO can place orders."""
+    """Restore every journal shard needed by the active batch and reconcile it before AUTO."""
     global JOURNAL_REMOTE_READY, JOURNAL_REMOTE_LOAD_ERROR
-    if not GITHUB_TOKEN and not GITHUB_REPOSITORY:
-        JOURNAL_REMOTE_READY = True  # local-only development/test mode
-        JOURNAL_REMOTE_LOAD_ERROR = ""
-        return True
-    if not GITHUB_TOKEN or not GITHUB_REPOSITORY:
+    if bool(GITHUB_TOKEN) != bool(GITHUB_REPOSITORY):
         JOURNAL_REMOTE_READY = False
         JOURNAL_REMOTE_LOAD_ERROR = "incomplete remote journal credentials"
         logging.error("Remote journal configuration is incomplete; AUTO orders will remain blocked.")
         return False
     try:
         with JOURNAL_PUBLISH_LOCK:
-            for offset in (0, 1):
-                day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - offset * 86400))
-                store = _remote_store(f"journal/{day}.json")
-                if store is None:
-                    raise RuntimeError(f"remote journal store unavailable for {day}")
-                JOURNAL.merge_remote(store.load())
+            day_stores = []
+            if GITHUB_TOKEN and GITHUB_REPOSITORY:
+                for day in _required_journal_days():
+                    store = _remote_store(f"journal/{day}.json")
+                    if store is None:
+                        raise RuntimeError(f"remote journal store unavailable for {day}")
+                    JOURNAL.merge_remote(store.load())
+                    day_stores.append((day, store))
+            reconciliation = reconcile_batch_journal(BATCH.current.get("trades", []), JOURNAL)
+            if day_stores:
+                journal_persistence.publish_shards(JOURNAL, day_stores)
+            else:
+                JOURNAL.save()
         JOURNAL_REMOTE_READY = True
         JOURNAL_REMOTE_LOAD_ERROR = ""
-        logging.info("Signal journal restored from today's and yesterday's bot-state shards.")
+        logging.info("Signal journal restored and reconciled with batch state: %s", reconciliation)
         return True
     except Exception as exc:
         JOURNAL_REMOTE_READY = False
         JOURNAL_REMOTE_LOAD_ERROR = str(exc)
-        logging.error("Could not restore the saved signal journal; AUTO order placement will fail closed: %s", exc)
+        logging.error("Could not restore/reconcile the saved signal journal; AUTO order placement will fail closed: %s", exc)
         return False
 
 
