@@ -294,7 +294,7 @@ class JournalPreOrderPersistenceTests(unittest.TestCase):
             except Exception as exc:
                 errors.append(str(exc))
         with mock.patch.object(scanner, "JOURNAL", journal), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \\
-             mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), mock.patch.object(scanner, "_remote_store", lambda path: store):
+             mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), mock.patch.object(scanner, "JOURNAL_REMOTE_READY", True), mock.patch.object(scanner, "JOURNAL_REMOTE_LOAD_ERROR", ""), mock.patch.object(scanner, "_remote_store", lambda path: store):
             threads = [threading.Thread(target=persist, args=(sig,)) for sig in signals]
             [thread.start() for thread in threads]
             [thread.join(5) for thread in threads]
@@ -303,6 +303,40 @@ class JournalPreOrderPersistenceTests(unittest.TestCase):
         self.assertEqual(len(store.snapshots), 2)
         self.assertTrue(all(len(snap["pending"]) == 2 for snap in store.snapshots))
 
+
+    def test_remote_journal_is_restored_synchronously_before_orders(self):
+        source = SignalJournal(os.path.join(tempfile.mkdtemp(), "source.json"), expiries=(2,), max_per_hour=0)
+        decision = types.SimpleNamespace(expiry=2, reason="test", source="test", avoid=False)
+        sig = {"strategy": "E", "asset": "EURUSD", "direction": "call", "candle_time": 1000}
+        jid = source.record_signal(sig, {"regime": "trend"}, decision, 0.5, 1.1, "1m", now=1200, force=True)
+        shard = source.snapshot()
+        target = SignalJournal(os.path.join(tempfile.mkdtemp(), "target.json"), expiries=(2,), max_per_hour=0)
+
+        class Store:
+            def __init__(self): self.loads = 0
+            def load(self):
+                self.loads += 1
+                return shard
+
+        store = Store()
+        with mock.patch.object(scanner, "JOURNAL", target), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \\
+             mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), mock.patch.object(scanner, "_remote_store", lambda path: store):
+            self.assertTrue(scanner.load_remote_journal())
+        self.assertEqual(store.loads, 2)
+        self.assertIn(jid, target.pending)
+
+    def test_remote_restore_failure_blocks_order_persistence(self):
+        journal = SignalJournal(os.path.join(tempfile.mkdtemp(), "journal.json"), expiries=(2,), max_per_hour=0)
+        decision = types.SimpleNamespace(expiry=2, reason="test", source="test", avoid=False)
+        sig = {"strategy": "E", "asset": "EURUSD", "direction": "call", "candle_time": 1000}
+        sig["journal_id"] = journal.record_signal(sig, {}, decision, 0.5, 1.1, "1m", now=1200, force=True)
+        class BrokenStore:
+            def load(self): raise RuntimeError("remote read failed")
+        with mock.patch.object(scanner, "JOURNAL", journal), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \\
+             mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), mock.patch.object(scanner, "_remote_store", lambda path: BrokenStore()):
+            self.assertFalse(scanner.load_remote_journal())
+            self.assertFalse(scanner.persist_signal_before_order(sig))
+            self.assertTrue(scanner.JOURNAL_REMOTE_LOAD_ERROR)
 
 class Persistence409Tests(unittest.TestCase):
     def store(self, http, path="batch_state.json"):
