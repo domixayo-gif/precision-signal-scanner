@@ -215,6 +215,9 @@ jobs:
       - name: Run Breakout & Retest scanner
         if: github.event_name != 'pull_request'
         env:
+          # First integrated release run is a no-order PRACTICE health check.
+          # Remove this override only after a fresh broker-verified heartbeat and journal reconciliation.
+          ORDER_EXECUTION: off
           IQ_EMAIL: ${{ secrets.IQ_EMAIL }}
           IQ_PASSWORD: ${{ secrets.IQ_PASSWORD }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
