@@ -1,10 +1,8 @@
 """Journal of every signal: market conditions, chosen expiry, outcome — plus shadow outcomes.
 
-For each signal it also measures, with NO extra broker calls and NO orders, what the
-outcome WOULD have been at every shadow expiry (1, 2, 3, 5, 6 minutes), using the real
-broker expiry timestamp rule (order_expiry.calculate_raw_expiry) and the closed candle
-at that timestamp. Prices are only ever read after they exist (no lookahead). This is the
-evidence the adaptive expiry policy needs. Secrets are never stored.
+Completed and pending rows are both persisted locally and in daily bot-state shards. This
+allows a restart to restore signal-to-order mappings and prevents an accepted trade from
+becoming untraceable merely because its shadow candles had not all closed yet.
 """
 import json
 import os
@@ -14,7 +12,7 @@ import time
 from expiry_policy import SHADOW_EXPIRIES
 from order_expiry import calculate_raw_expiry
 
-UNKNOWN_AFTER_SECONDS = 180   # candle at the expiry still missing this long after it closed => unknown
+UNKNOWN_AFTER_SECONDS = 180
 
 
 def shadow_result(direction, entry_price, exit_price):
@@ -30,61 +28,148 @@ def shadow_result(direction, entry_price, exit_price):
 class SignalJournal:
     def __init__(self, path, clock=time.time, max_rows=3000, expiries=SHADOW_EXPIRIES, max_per_hour=40):
         self.path, self.clock, self.max_rows, self.expiries = path, clock, max_rows, tuple(expiries)
-        self.max_per_hour = max_per_hour   # per strategy; keeps fast-firing strategies (M) from flooding storage
+        self.max_per_hour = max_per_hour
         self._hourly = {}
         self._lock = threading.RLock()
-        self.rows = []          # completed signals (all shadow outcomes known)
-        self.pending = {}       # id -> row still waiting for shadow outcomes
-        self.by_order = {}      # order_id -> row
+        self.rows = []
+        self.pending = {}
+        self.by_order = {}
         self.dirty = False
+        self._revision = 0
         self._seq = 0
-        self._keys = {}         # (strategy, asset, candle_time) -> id, so a setup re-seen on later scans is one signal
+        self._keys = {}
         self._load()
 
-    # ---------- persistence ----------
+    def _mark_dirty(self):
+        self.dirty = True
+        self._revision += 1
+
+    def _index_row(self, row, pending=False):
+        jid = str(row.get("id") or "")
+        if not jid:
+            return
+        self._keys[(row.get("strategy"), row.get("asset"), row.get("candle_time"))] = jid
+        try:
+            self._seq = max(self._seq, int(jid.split("-", 2)[1]))
+        except (IndexError, TypeError, ValueError):
+            pass
+        ts = int(row.get("ts") or 0)
+        if ts:
+            bucket = (row.get("strategy"), ts // 3600)
+            self._hourly[bucket] = self._hourly.get(bucket, 0) + 1
+        oid = ((row.get("trade") or {}).get("order_id"))
+        if oid:
+            self.by_order[str(oid)] = row
+        if pending:
+            self.pending[jid] = row
+
     def _load(self):
         try:
             with open(self.path, encoding="utf-8") as handle:
                 data = json.load(handle)
             self.rows = list(data.get("rows", []))[-self.max_rows:]
             for row in self.rows:
-                self._keys[(row.get("strategy"), row.get("asset"), row.get("candle_time"))] = row.get("id")
-                oid = (row.get("trade") or {}).get("order_id")
-                if oid:
-                    self.by_order[str(oid)] = row
+                self._index_row(row)
+            for row in list(data.get("pending", []))[-self.max_rows:]:
+                jid = str(row.get("id") or "")
+                if jid and jid not in self._keys.values():
+                    self._index_row(row, pending=True)
         except (OSError, ValueError, AttributeError):
-            self.rows = []
+            self.rows, self.pending = [], {}
+            self.by_order, self._keys, self._hourly = {}, {}, {}
+
+    @staticmethod
+    def _merge_row(existing, incoming):
+        """Merge later persisted fields without replacing known broker results with blanks."""
+        for key, value in incoming.items():
+            if key == "shadow" and isinstance(value, dict):
+                shadow = existing.setdefault("shadow", {})
+                for expiry, result in value.items():
+                    current = shadow.get(expiry)
+                    if current is None or isinstance(current, dict) and current.get("result") is None:
+                        shadow[expiry] = result
+            elif key == "trade" and isinstance(value, dict):
+                current = existing.get("trade") or {}
+                if not current or (not current.get("outcome") and value.get("outcome")):
+                    existing["trade"] = dict(value)
+            elif existing.get(key) in (None, "", {}) and value not in (None, "", {}):
+                existing[key] = value
+        return existing
 
     def merge_remote(self, remote):
-        """Fold in rows saved by an earlier runner (same id = same signal; keep ours)."""
+        """Merge completed and pending rows from a bot-state shard, restoring order mappings."""
         with self._lock:
-            have = {r.get("id") for r in self.rows}
-            extra = [r for r in (remote or {}).get("rows", []) if r.get("id") not in have]
-            if extra:
-                self.rows = sorted(extra + self.rows, key=lambda r: r.get("ts", 0))[-self.max_rows:]
-                self.dirty = True
+            incoming_rows = list((remote or {}).get("rows", [])) + list((remote or {}).get("pending", []))
+            indexed = {str(r.get("id")): r for r in self.rows}
+            indexed.update({str(k): v for k, v in self.pending.items()})
+            changed = False
+            for incoming in incoming_rows:
+                jid = str(incoming.get("id") or "")
+                if not jid:
+                    continue
+                if jid in indexed:
+                    merged = self._merge_row(indexed[jid], incoming)
+                    changed = True
+                else:
+                    merged = dict(incoming)
+                    indexed[jid] = merged
+                    changed = True
+                if merged.get("trade", {}).get("order_id"):
+                    self.by_order[str(merged["trade"]["order_id"])] = merged
+            if changed:
+                completed, pending = [], {}
+                for jid, row in indexed.items():
+                    self._keys[(row.get("strategy"), row.get("asset"), row.get("candle_time"))] = jid
+                    try:
+                        self._seq = max(self._seq, int(jid.split("-", 2)[1]))
+                    except (IndexError, TypeError, ValueError):
+                        pass
+                    ts = int(row.get("ts") or 0)
+                    if ts:
+                        bucket = (row.get("strategy"), ts // 3600)
+                        self._hourly[bucket] = max(self._hourly.get(bucket, 0), 1)
+                    shadows = row.get("shadow") or {}
+                    is_complete = bool(shadows) and all(
+                        (v in ("win", "loss", "draw", "unknown")) or
+                        (isinstance(v, dict) and v.get("result") in ("win", "loss", "draw", "unknown"))
+                        for v in shadows.values()
+                    )
+                    if is_complete:
+                        row["shadow"] = {k: (v.get("result") if isinstance(v, dict) else v) for k, v in shadows.items()}
+                        completed.append(row)
+                    else:
+                        pending[jid] = row
+                self.rows = sorted(completed, key=lambda x: x.get("ts", 0))[-self.max_rows:]
+                self.pending = pending
+                self._mark_dirty()
 
     def snapshot(self, day=None):
-        """Completed rows (optionally only those from one UTC day 'YYYY-MM-DD'), safe to serialise."""
+        """Return completed and pending rows, optionally filtered by their UTC signal day."""
         with self._lock:
-            rows = self.rows[-self.max_rows:]
+            completed = list(self.rows)
+            pending = list(self.pending.values())
             if day:
-                rows = [r for r in rows if time.strftime("%Y-%m-%d", time.gmtime(r.get("ts", 0))) == day]
-            return {"schema": 1, "rows": list(rows)}
+                def on_day(row):
+                    return time.strftime("%Y-%m-%d", time.gmtime(row.get("ts", 0))) == day
+                completed = [r for r in completed if on_day(r)]
+                pending = [r for r in pending if on_day(r)]
+            return {"schema": 2, "rows": completed, "pending": pending}
 
     def save(self):
         with self._lock:
             data = self.snapshot()
-            self.dirty = False
+            revision = self._revision
         os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as handle:
             json.dump(data, handle, separators=(",", ":"))
         os.replace(tmp, self.path)
+        with self._lock:
+            if self._revision == revision:
+                self.dirty = False
 
-    # ---------- recording ----------
     def record_signal(self, signal, conditions, decision, confidence, entry_price, analysis_timeframe, now=None):
-        """Register a signal found by the scanner. Returns the journal id."""
+        """Register a signal immediately, before any order can depend on it."""
         now = float(now if now is not None else self.clock())
         entry_price = float(entry_price)
         with self._lock:
@@ -109,15 +194,13 @@ class SignalJournal:
                 "direction": signal.get("direction"), "analysis_timeframe": analysis_timeframe,
                 "candle_time": signal.get("candle_time"), "entry_price": entry_price,
                 "conditions": conditions or {}, "regime": (conditions or {}).get("regime", ""),
-                "confidence": confidence,
-                "expiry_chosen": decision.expiry, "expiry_reason": decision.reason,
-                "expiry_source": decision.source, "avoided": bool(decision.avoid),
-                "shadow": targets, "trade": None,
+                "confidence": confidence, "expiry_chosen": decision.expiry,
+                "expiry_reason": decision.reason, "expiry_source": decision.source,
+                "avoided": bool(decision.avoid), "shadow": targets, "trade": None,
             }
             self.pending[jid] = row
             self._keys[key] = jid
-            if len(self._keys) > 5000:
-                self._keys = dict(list(self._keys.items())[-2500:])
+            self._mark_dirty()
             return jid
 
     def mark_traded(self, jid, order_id, expiry_minutes, stake):
@@ -128,7 +211,7 @@ class SignalJournal:
             row["trade"] = {"order_id": str(order_id), "expiry": int(expiry_minutes),
                             "stake": float(stake), "outcome": None, "net": None}
             self.by_order[str(order_id)] = row
-            self.dirty = True
+            self._mark_dirty()
 
     def record_trade_result(self, order_id, outcome, net_profit):
         with self._lock:
@@ -136,10 +219,10 @@ class SignalJournal:
             if row and row.get("trade"):
                 row["trade"]["outcome"] = outcome
                 row["trade"]["net"] = None if net_profit is None else round(float(net_profit), 2)
-                self.dirty = True
+                self._mark_dirty()
 
     def observe(self, asset, closed_candles, now=None):
-        """Resolve shadow outcomes for `asset` from already-closed candles. Cheap; call on every scan."""
+        """Resolve shadow outcomes for an asset from already-closed candles."""
         now = float(now if now is not None else self.clock())
         with self._lock:
             mine = [r for r in self.pending.values() if r["asset"] == asset]
@@ -160,26 +243,32 @@ class SignalJournal:
                     elif now > target + UNKNOWN_AFTER_SECONDS:
                         shadow["result"] = "unknown"
                         changed += 1
-            self._complete_finished()
+            if changed:
+                self._mark_dirty()
+                self._complete_finished()
             return changed
 
     def expire_stale(self, now=None):
-        """Close out signals whose asset is no longer being scanned (e.g. strategy switched)."""
+        """Close out signals whose asset is no longer being scanned."""
         now = float(now if now is not None else self.clock())
         with self._lock:
+            changed = 0
             for row in self.pending.values():
                 for shadow in row["shadow"].values():
                     if shadow["result"] is None and shadow["target_ts"] and now > shadow["target_ts"] + UNKNOWN_AFTER_SECONDS:
                         shadow["result"] = "unknown"
-            self._complete_finished()
+                        changed += 1
+            if changed:
+                self._mark_dirty()
+                self._complete_finished()
+            return changed
 
     def _complete_finished(self):
         for jid in [j for j, r in self.pending.items()
                     if all(s["result"] is not None for s in r["shadow"].values())]:
             row = self.pending.pop(jid)
-            row["shadow"] = {m: sh["result"] for m, sh in row["shadow"].items()}   # compact once complete
+            row["shadow"] = {m: sh["result"] for m, sh in row["shadow"].items()}
             self.rows.append(row)
-            self.dirty = True
         if len(self.rows) > self.max_rows:
             for old in self.rows[:-self.max_rows]:
                 oid = (old.get("trade") or {}).get("order_id")
@@ -187,9 +276,8 @@ class SignalJournal:
                     self.by_order.pop(str(oid), None)
             self.rows = self.rows[-self.max_rows:]
 
-    # ---------- evidence feed ----------
     def observations(self):
-        """Flatten completed rows into (signal, expiry) observations for build_evidence()."""
+        """Flatten completed rows into signal/expiry observations for build_evidence()."""
         out = []
         with self._lock:
             for row in self.rows:
