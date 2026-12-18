@@ -123,6 +123,17 @@ class SignalJournal:
                     changed = True
                 if (merged.get("trade") or {}).get("order_id"):
                     self.by_order[str(merged["trade"]["order_id"])] = merged
+            decision_changed = False
+            for decision in list((remote or {}).get("decisions", [])):
+                did = str(decision.get("id") or "")
+                if did and did not in self._decision_ids:
+                    self.decisions.append(dict(decision))
+                    self._decision_ids.add(did)
+                    decision_changed = True
+            if len(self.decisions) > MAX_DECISION_ROWS:
+                self.decisions = sorted(self.decisions, key=lambda d: int(d.get("ts") or 0))[-MAX_DECISION_ROWS:]
+                self._decision_ids = {str(d.get("id")) for d in self.decisions if d.get("id")}
+                decision_changed = True
             if changed:
                 completed, pending = [], {}
                 self._hourly = {}
@@ -165,6 +176,8 @@ class SignalJournal:
                     oid = (row.get("trade") or {}).get("order_id")
                     if oid:
                         self.by_order[str(oid)] = row
+                self._mark_dirty()
+            elif decision_changed:
                 self._mark_dirty()
 
     def snapshot(self, day=None):
