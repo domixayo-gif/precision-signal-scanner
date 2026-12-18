@@ -28,7 +28,7 @@ jobs:
       - name: Install requirements
         run: python -m pip install -r requirements.txt
       - name: Run learning tests
-        run: python -m unittest test_learning test_production_replay test_backtest_production test_fair_comparison test_broker_evidence test_eligibility test_journal_persistence test_remote_state test_signal_journal test_strategy_review test_strategy_e_system
+        run: python -m unittest test_learning test_production_replay test_backtest_production test_fair_comparison test_broker_evidence test_eligibility test_journal_persistence test_observability test_remote_state test_signal_journal test_strategy_review test_strategy_e_system
       - name: Restore persistent memory from the bot-state branch
         run: |
           if git ls-remote --exit-code --heads origin bot-state >/dev/null 2>&1; then
@@ -51,7 +51,7 @@ jobs:
       - name: Review every closed batch of the strategies that actually traded (B, M, E, F)
         # Reads batches/batch-N.json (written by the scanner), the signal journal and the ledger; writes batch_reviews/ and,
         # only after a candidate passes backtest AND forward test, learning_state/overlay.json (block-only filter).
-        run: python -m learning review-batches --state-dir learning_state --batches-dir "../bot_state/batches" --journal "../bot_state/journal/*.json" --journal "../bot_state/signal_journal.json" --active-strategy-file "../bot_state/active_strategy.json"
+        run: python -m learning review-batches --state-dir learning_state --batches-dir "../bot_state/batches" --journal "../bot_state/journal/*.json" --journal "../bot_state/signal_journal.json" --active-strategy-file "../bot_state/active_strategy.json" --status-file "../bot_state/status.json"
       - name: Show the strategy learning report
         run: '[ -f learning_state/strategy_report.md ] && cat learning_state/strategy_report.md >> "$GITHUB_STEP_SUMMARY" || true'
       - name: Run one learning cycle
