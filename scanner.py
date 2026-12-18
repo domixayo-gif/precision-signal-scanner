@@ -2014,7 +2014,7 @@ def publish_journal():
                 day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - offset * 86400))
                 store = _remote_store(f"journal/{day}.json")
                 snap = JOURNAL.snapshot(day)
-                if store is not None and snap["rows"]:
+                if store is not None and (snap["rows"] or snap.get("pending")):
                     store.save(snap)
         except Exception as exc:
             logging.warning("Could not save signal journal: %s", exc)
@@ -2024,9 +2024,11 @@ def publish_journal():
 def load_remote_journal():
     def worker():
         try:
-            store = _remote_store(f"journal/{time.strftime('%Y-%m-%d', time.gmtime())}.json")
-            if store is not None:
-                JOURNAL.merge_remote(store.load())
+            for offset in (0, 1):
+                day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - offset * 86400))
+                store = _remote_store(f"journal/{day}.json")
+                if store is not None:
+                    JOURNAL.merge_remote(store.load())
         except Exception as exc:
             logging.warning("Could not load the saved signal journal: %s", exc)
     threading.Thread(target=worker, daemon=True, name="journal-loader").start()
