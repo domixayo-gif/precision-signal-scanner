@@ -35,13 +35,17 @@ class Config:
 
 
 def load_history(history_dir):
-    candles = {}
+    candles, validation = {}, {}
     if history_dir and os.path.isdir(history_dir):
         for path in sorted(glob.glob(os.path.join(history_dir, "*.csv"))):
-            cs = load_candles_csv(path)
-            if cs:
-                candles[os.path.basename(path)[:-4]] = cs
-    return family.MarketData(candles)
+            asset = os.path.basename(path)[:-4]
+            cs, check = production_replay.read_csv_source(path)
+            validation[asset] = check
+            if check.get("valid") and cs:
+                candles[asset] = cs
+    data = family.MarketData(candles)
+    data.source_validation = validation
+    return data
 
 
 def _load_criteria(cfg, ledger):
