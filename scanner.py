@@ -251,7 +251,8 @@ def queue_auto_signal(signal, expected_generation=None):
     """Queue only a signal produced during the current AUTO session."""
     with STATE_LOCK:
         if (not AUTO_MODE or expected_generation is None
-                or expected_generation != AUTO_SESSION_GENERATION):
+                or expected_generation != AUTO_SESSION_GENERATION
+                or (GITHUB_TOKEN and GITHUB_REPOSITORY and (not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR))):
             return False
         queued = dict(signal)
         queued["_auto_generation"] = expected_generation
@@ -1170,6 +1171,7 @@ def batch_housekeeping():
                 if telegram_send(BATCH.build_report()):
                     BATCH.mark_report_sent()
             elif (AUTO_START_REQUESTED and not AUTO_MODE and AUTO_TRADING_ALLOWED and ACCOUNT_MODE == "PRACTICE"
+                  and (not GITHUB_TOKEN or not GITHUB_REPOSITORY or (JOURNAL_REMOTE_READY and not JOURNAL_REMOTE_LOAD_ERROR))
                   and not STRATEGY_SETTINGS.get(ACTIVE_STRATEGY, {}).get("signal_only")):
                 # Never roll into another batch until the previous batch's complete learning
                 # workflow has finished and its resulting filter is loaded into memory.
