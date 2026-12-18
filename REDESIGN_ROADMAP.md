@@ -90,6 +90,7 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 - [x] Add regression coverage for batch closure, archive durability, learning dispatch, completion marker, overlay load, and next-batch gate.
 - [ ] Verify real cross-process GitHub branch contention with two independent writers; current tests simulate same-file version conflicts and 409 retries.
 - [ ] Test runner cancellation, scheduled restart, and recovery without duplicate pollers or orders.
+- [ ] Confirm the desired restart SLA: supervisor backoff can reach 5 minutes and the watchdog's stale test requires a 20-minute stale heartbeat plus a 25-minute-old run; changing this needs an explicit reliability trade-off review.
 - [ ] Obtain green CI on final Phase 7 head and review before owner approval.
 
 ### Phase 8 — reporting and observability
