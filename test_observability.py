@@ -42,10 +42,11 @@ class ObservabilityTests(unittest.TestCase):
     def test_fresh_status_is_marked_fresh_and_contains_no_secret_fields(self):
         status = {"updated_utc": "2026-12-18T11:55:00Z", "account": "PRACTICE (DEMO)",
                   "practice_verified_by_broker": True, "auto_mode": True,
-                  "orders": {"accepted": 3, "unknown": 0}, "secret": "do-not-copy"}
+                  "orders": {"accepted": 3, "unknown": 0}, "last_scan": {"decisions": [{"asset": "EURUSD", "status": "rejected", "reason": "trend filter"}]}, "secret": "do-not-copy"}
         report = build_observability_report(self.batches, self.journal, status, self.now)
         self.assertEqual(report["status_freshness"]["freshness"], "fresh")
         self.assertNotIn("secret", report["last_known_status"])
+        self.assertEqual(report["last_known_status"]["last_scan"]["decisions"][0]["reason"], "trend filter")
 
     def test_old_status_is_explicitly_stale_not_current(self):
         status = {"updated_utc": "2026-12-17T20:09:43Z", "auto_mode": True}
