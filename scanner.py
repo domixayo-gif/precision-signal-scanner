@@ -1593,6 +1593,10 @@ def set_auto(enabled, reason="", persist=True, resumable=False):
     clears the saved "AUTO wanted" flag, so a safety stop is never undone automatically."""
     global AUTO_MODE, AUTO_SESSION_GENERATION, AUTO_STOP_REASON, AUTO_START_REQUESTED
     enabled = bool(enabled)
+    if enabled and GITHUB_TOKEN and GITHUB_REPOSITORY and (not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR):
+        telegram_send("🛑 AUTO start refused: the saved signal journal has not been restored. No untracked orders will be placed.")
+        logging.error("AUTO start refused because remote signal journal is unavailable: %s", JOURNAL_REMOTE_LOAD_ERROR or "not loaded")
+        return False
     if enabled and ACCOUNT_MODE != "PRACTICE":
         persist = False  # REAL mode is never auto-resumed after a restart
     transitioned_off = False
