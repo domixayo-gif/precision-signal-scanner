@@ -31,6 +31,18 @@ class ProductionBacktestTimingTests(unittest.TestCase):
         self.assertIsNotNone(seen["latest_5m"])
         self.assertLessEqual(seen["latest_5m"] + 300, close_ts)
 
+    def test_replay_skips_indicator_windows_crossing_a_missing_candle(self):
+        rows = make_candles()
+        del rows[310]
+        calls = []
+        def evaluate(strategy, asset, w1, w5):
+            calls.append(w1[-1]["from"])
+            return {"direction": "call", "candle_time": w1[-1]["from"]}, ""
+        with mock.patch.object(backtest, "_evaluate", side_effect=evaluate):
+            backtest.replay("E", "EURUSD", rows, expiries=(2,), start_index=300, end_index=312)
+        # The 300-bar indicator window is valid until the missing bar enters it; it must then be purged.
+        self.assertEqual(len(calls), 10)
+
     def test_entry_delay_expiry_and_exit_candle_match_broker_timestamp_rule(self):
         rows = make_candles()
         def evaluate(strategy, asset, w1, w5):
