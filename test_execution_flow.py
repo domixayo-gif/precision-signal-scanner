@@ -168,6 +168,9 @@ class ExecutionFlowTests(unittest.TestCase):
         self.assertEqual(scanner.ORDER_ACCEPTED, 0)
         self.assertTrue(any("ORDER UNKNOWN" in m for m in self.sent))
         self.assertFalse(scanner.TRADE_EXPOSURE.can_open("EURUSD", time.time())[0])  # may still exist at broker
+        scanner.LAST_SIGNAL_BY_ASSET.clear()
+        self.assertFalse(scanner.execute_signal(signal("EURUSD")))  # no duplicate same-pair order while acceptance is unknown
+        self.assertEqual(len(client.calls), 1)
         future = time.time() + scanner.TRADE_EXPOSURE.expiry_seconds + scanner.TRADE_EXPOSURE.expiry_grace_seconds + 1
         self.assertTrue(scanner.TRADE_EXPOSURE.can_open("EURUSD", future)[0])       # release only after expiry grace
         s = scanner.BATCH.summary()                       # unknown outcome = a counted, full-stake loss (never forgotten)
