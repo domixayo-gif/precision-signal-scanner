@@ -75,6 +75,16 @@ class ObservabilityTests(unittest.TestCase):
         self.assertEqual(report["data_quality"]["missing_broker_order_id"], 1)
         self.assertEqual(report["data_quality"]["journal_link_coverage"], 0.0)
 
+    def test_missing_stake_does_not_produce_partial_per_stake_metrics(self):
+        batch = {"batch": 10, "status": "closed", "trades": [
+            {"order_id": "o1", "journal_id": "j1", "state": "won", "profit": 0.75,
+             "stake": 0, "strategy": "E"},
+        ]}
+        report = build_observability_report([batch], self.journal, now=self.now)
+        self.assertEqual(report["data_quality"]["missing_or_invalid_stake"], 1)
+        self.assertIsNone(report["broker_confirmed"]["avg_stake"])
+        self.assertIsNone(report["broker_confirmed"]["realised_net_per_stake"])
+
     def test_missing_status_is_unavailable_not_guessed(self):
         report = build_observability_report(self.batches, self.journal, None, self.now)
         self.assertEqual(report["status_freshness"]["availability"], "unavailable")
