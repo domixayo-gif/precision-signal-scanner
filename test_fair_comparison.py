@@ -58,11 +58,14 @@ class FairComparisonTests(unittest.TestCase):
         signals = [{"asset": "EURUSD", "ts": 1810, "regime": "trend", "shadow": {2: {"result": "win", "end_ts": 1900}}}]
         all_signals = {s: signals if s == "E" else [] for s in ("B", "M", "E", "F")}
         result = compare_strategies(all_signals, metadata, payout=0.83)
-        self.assertEqual(result["tests_adjusted_for"], 16)
+        self.assertEqual(result["tests_adjusted_for"], 48)
         e = result["markets"]["REGULAR"]["strategies"]["E"]["expiries"]["2"]
         self.assertEqual(e["holdout"]["n"], 1)
-        self.assertEqual(e["holdout_luck"]["tests_adjusted_for"], 16)
+        self.assertEqual(e["holdout_luck"]["tests_adjusted_for"], 48)
         self.assertEqual(e["by_regime"]["holdout"]["trend"]["n"], 1)
+        self.assertIn("0.7", e["payout_sensitivity"])
+        self.assertEqual(e["payout_sensitivity"]["0.7"]["summary"]["n"], 1)
+        self.assertEqual(e["payout_sensitivity"]["0.7"]["luck"]["tests_adjusted_for"], 48)
 
 
 if __name__ == "__main__":
