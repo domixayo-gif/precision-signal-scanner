@@ -147,6 +147,17 @@ class SignalJournal:
                         pending[jid] = row
                 self.rows = sorted(completed, key=lambda x: x.get("ts", 0))[-self.max_rows:]
                 self.pending = pending
+                # Rebuild indexes from retained rows only; evicted rows must not point to missing IDs.
+                self._keys = {}
+                self.by_order = {}
+                for row in self.rows + list(self.pending.values()):
+                    jid = str(row.get("id") or "")
+                    if not jid:
+                        continue
+                    self._keys[(row.get("strategy"), row.get("asset"), row.get("candle_time"))] = jid
+                    oid = (row.get("trade") or {}).get("order_id")
+                    if oid:
+                        self.by_order[str(oid)] = row
                 self._mark_dirty()
 
     def snapshot(self, day=None):
@@ -283,10 +294,13 @@ class SignalJournal:
         if finished:
             self._mark_dirty()
         if len(self.rows) > self.max_rows:
-            for old in self.rows[:-self.max_rows]:
+            evicted = self.rows[:-self.max_rows]
+            for old in evicted:
                 oid = (old.get("trade") or {}).get("order_id")
                 if oid:
                     self.by_order.pop(str(oid), None)
+                key = (old.get("strategy"), old.get("asset"), old.get("candle_time"))
+                self._keys.pop(key, None)
             self.rows = self.rows[-self.max_rows:]
 
     def observations(self):
