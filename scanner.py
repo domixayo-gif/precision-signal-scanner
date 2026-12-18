@@ -2031,7 +2031,8 @@ def build_status():
         "session_wld": [SESSION_LEDGER.wins, SESSION_LEDGER.losses, SESSION_LEDGER.draws],
         "last_order": LAST_ORDER_STATUS,
         "adaptive_expiry": {"evidence_loaded": bool(EXPIRY_EVIDENCE), "journal_signals": len(JOURNAL.rows),
-                            "journal_pending": len(JOURNAL.pending)},
+                            "journal_pending": len(JOURNAL.pending), "journal_remote_ready": JOURNAL_REMOTE_READY,
+                            "journal_remote_error": JOURNAL_REMOTE_LOAD_ERROR},
     }
 
 
