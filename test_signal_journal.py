@@ -59,6 +59,14 @@ class SignalJournalDurabilityTests(unittest.TestCase):
         restored = SignalJournal(path, clock=lambda: 1800, expiries=(2,), max_per_hour=1)
         self.assertIsNone(self.record(restored, "GBPUSD", 2000, 1800))
 
+    def test_auto_eligible_signal_can_bypass_the_non_execution_journal_cap(self):
+        journal = SignalJournal(os.path.join(tempfile.mkdtemp(), "journal.json"), expiries=(2,), max_per_hour=1)
+        self.assertIsNotNone(self.record(journal, "EURUSD", 1000, 1800))
+        forced = journal.record_signal(self.make_signal("GBPUSD", 2000), {}, self.decision(), 0.5, 1.1, "1m",
+                                       now=1800, force=True)
+        self.assertIsNotNone(forced)
+        self.assertEqual(len(journal.pending), 2)
+
     def test_recording_a_signal_marks_journal_dirty_immediately(self):
         journal = SignalJournal(os.path.join(tempfile.mkdtemp(), "journal.json"), expiries=(2,), max_per_hour=0)
         self.assertFalse(journal.dirty)
