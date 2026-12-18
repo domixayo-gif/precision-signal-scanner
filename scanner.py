@@ -1010,17 +1010,24 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
                         MANUAL_SIGNAL_SENT_BY_ASSET[signal_key] = str(stamp)
                         if len(results) <= TOP_SIGNALS:
                             send_indicator_signal(signal, manual=True)
+                        _append_scan_decision(decisions, strategy, asset, "reported_manual", "valid setup reported; no order", signal)
                     else:
                         rejected["setup already reported"] = rejected.get("setup already reported", 0) + 1
+                        _append_scan_decision(decisions, strategy, asset, "rejected", "setup already reported", signal)
                 elif LAST_SIGNAL_BY_ASSET.get(signal_key) != str(stamp):
                     results.append(signal)
                     if (auto_eligible and AUTO_MODE and strategy == ACTIVE_STRATEGY
                             and generation == STRATEGY_GENERATION):
-                        queue_auto_signal(signal, auto_generation)
+                        queued = queue_auto_signal(signal, auto_generation)
+                        _append_scan_decision(decisions, strategy, asset, "queued_for_execution" if queued else "candidate_not_queued",
+                                              "" if queued else "AUTO queue refused", signal)
                         logging.info("%s signal queued for immediate PRACTICE execution: %s %s",
                                      strategy, asset, signal["direction"].upper())
+                    else:
+                        _append_scan_decision(decisions, strategy, asset, "valid_candidate", "not auto-eligible in this scan", signal)
                 else:
                     rejected["signal already handled"] = rejected.get("signal already handled", 0) + 1
+                    _append_scan_decision(decisions, strategy, asset, "rejected", "signal already handled", signal)
             if index % PROGRESS_EVERY == 0:
                 logging.info("%s scan progress %d/%d; candidates=%d",
                              strategy, index, len(batch), len(results))
