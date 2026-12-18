@@ -86,8 +86,10 @@ def build_executed_evidence(batches, journal_rows):
                 profit = None
             trades.append({
                 "batch": batch.get("batch"), "order_id": order_id, "journal_id": jid,
-                "strategy": str(raw.get("strategy", "")).upper(), "asset": str(raw.get("asset", "")),
-                "direction": str(raw.get("direction", "")).lower(), "regime": str(raw.get("regime", "")),
+                "strategy": str(raw.get("strategy") or (row or {}).get("strategy") or "").upper(),
+                "asset": str(raw.get("asset") or (row or {}).get("asset") or ""),
+                "direction": str(raw.get("direction") or (row or {}).get("direction") or "").lower(),
+                "regime": str(raw.get("regime") or (row or {}).get("regime") or ""),
                 "hour": hour, "expiry": expiry, "state": state, "result": actual,
                 "profit": profit, "ts": ts, "signal_ts": signal_ts,
                 "conditions": (row or {}).get("conditions") or {},
