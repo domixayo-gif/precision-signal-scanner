@@ -3,6 +3,7 @@ name: Validate Breakout & Retest Scanner
 on:
   push:
     paths:
+      - "REDESIGN_ROADMAP.md"
       - "scanner.py"
       - "batch_manager.py"
       - "strategy_overlay.py"
