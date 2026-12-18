@@ -293,7 +293,7 @@ class JournalPreOrderPersistenceTests(unittest.TestCase):
                     errors.append("persistence refused")
             except Exception as exc:
                 errors.append(str(exc))
-        with mock.patch.object(scanner, "JOURNAL", journal), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \\
+        with mock.patch.object(scanner, "JOURNAL", journal), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \
              mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), mock.patch.object(scanner, "JOURNAL_REMOTE_READY", True), mock.patch.object(scanner, "JOURNAL_REMOTE_LOAD_ERROR", ""), mock.patch.object(scanner, "_remote_store", lambda path: store):
             threads = [threading.Thread(target=persist, args=(sig,)) for sig in signals]
             [thread.start() for thread in threads]
@@ -319,15 +319,15 @@ class JournalPreOrderPersistenceTests(unittest.TestCase):
                 return shard
 
         store = Store()
-        with mock.patch.object(scanner, "JOURNAL", target), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \\
+        with mock.patch.object(scanner, "JOURNAL", target), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \
              mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), mock.patch.object(scanner, "_remote_store", lambda path: store):
             self.assertTrue(scanner.load_remote_journal())
         self.assertEqual(store.loads, 2)
         self.assertIn(jid, target.pending)
 
     def test_auto_start_is_refused_when_remote_journal_is_not_ready(self):
-        with mock.patch.object(scanner, "AUTO_MODE", False), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \\
-             mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), mock.patch.object(scanner, "JOURNAL_REMOTE_READY", False), \\
+        with mock.patch.object(scanner, "AUTO_MODE", False), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \
+             mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), mock.patch.object(scanner, "JOURNAL_REMOTE_READY", False), \
              mock.patch.object(scanner, "JOURNAL_REMOTE_LOAD_ERROR", "remote read failed"), mock.patch.object(scanner, "telegram_send", lambda *a, **k: True):
             self.assertFalse(scanner.set_auto(True, persist=False))
             self.assertFalse(scanner.AUTO_MODE)
@@ -339,7 +339,7 @@ class JournalPreOrderPersistenceTests(unittest.TestCase):
         sig["journal_id"] = journal.record_signal(sig, {}, decision, 0.5, 1.1, "1m", now=1200, force=True)
         class BrokenStore:
             def load(self): raise RuntimeError("remote read failed")
-        with mock.patch.object(scanner, "JOURNAL", journal), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \\
+        with mock.patch.object(scanner, "JOURNAL", journal), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \
              mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), mock.patch.object(scanner, "JOURNAL_REMOTE_READY", True), mock.patch.object(scanner, "JOURNAL_REMOTE_LOAD_ERROR", ""), mock.patch.object(scanner, "_remote_store", lambda path: BrokenStore()):
             self.assertFalse(scanner.load_remote_journal())
             self.assertFalse(scanner.persist_signal_before_order(sig))
