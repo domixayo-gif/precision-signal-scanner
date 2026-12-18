@@ -167,7 +167,9 @@ class ExecutionFlowTests(unittest.TestCase):
             time.sleep(2.5)
         self.assertEqual(scanner.ORDER_ACCEPTED, 0)
         self.assertTrue(any("ORDER UNKNOWN" in m for m in self.sent))
-        self.assertTrue(scanner.TRADE_EXPOSURE.can_open("EURUSD", time.time())[0])
+        self.assertFalse(scanner.TRADE_EXPOSURE.can_open("EURUSD", time.time())[0])  # may still exist at broker
+        future = time.time() + scanner.TRADE_EXPOSURE.expiry_seconds + scanner.TRADE_EXPOSURE.expiry_grace_seconds + 1
+        self.assertTrue(scanner.TRADE_EXPOSURE.can_open("EURUSD", future)[0])       # release only after expiry grace
         s = scanner.BATCH.summary()                       # unknown outcome = a counted, full-stake loss (never forgotten)
         self.assertEqual((s["accepted"], s["unverified"], s["net"], s["open"]), (1, 1, -1.0, 0))
 
