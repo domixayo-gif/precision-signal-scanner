@@ -2207,6 +2207,11 @@ def load_remote_journal():
             reconciliation = reconcile_batch_journal(BATCH.current.get("trades", []), JOURNAL)
             if day_stores:
                 journal_persistence.publish_shards(JOURNAL, day_stores)
+                # Re-check the merged latest remote state after publication; a concurrent
+                # writer must not introduce a conflicting mapping between restore and AUTO.
+                final_reconciliation = reconcile_batch_journal(BATCH.current.get("trades", []), JOURNAL)
+                if final_reconciliation["repaired_order_links"] or final_reconciliation["repaired_results"]:
+                    journal_persistence.publish_shards(JOURNAL, day_stores)
             else:
                 JOURNAL.save()
         JOURNAL_REMOTE_READY = True
