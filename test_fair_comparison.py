@@ -31,6 +31,16 @@ class FairComparisonTests(unittest.TestCase):
         self.assertEqual(result["holdout"], ["loss"])
         self.assertEqual(result["purged_boundary_or_range"], 1)
 
+    def test_multiple_testing_adjustment_covers_both_regular_and_otc_families(self):
+        metadata = {
+            "EURUSD": {"start_ts": 1000, "end_ts": 2000},
+            "EURUSD-OTC": {"start_ts": 1000, "end_ts": 2000},
+        }
+        result = compare_strategies({s: [] for s in ("B", "M", "E", "F")}, metadata, payout=0.83)
+        self.assertEqual(result["tests_adjusted_for"], 32)
+        self.assertEqual(result["markets"]["REGULAR"]["strategies"]["E"]["expiries"]["2"]["holdout_luck"]["tests_adjusted_for"], 32)
+        self.assertEqual(result["markets"]["OTC"]["strategies"]["E"]["expiries"]["2"]["holdout_luck"]["tests_adjusted_for"], 32)
+
     def test_reports_no_trade_days_in_each_split(self):
         day = 86400
         signals = [
