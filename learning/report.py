@@ -23,7 +23,7 @@ def render(r, ledger):
           f"- Safety invariants held: ${INVARIANTS['stake']:.2f} fixed stake, -${INVARIANTS['batch_loss_limit']:.0f} batch loss limit, +${INVARIANTS['batch_profit_target']:.0f} batch target, {INVARIANTS['batch_max_trades']}-trade cap, PRACTICE-only, no martingale, no real money.",
           f"- Memory: {r['counts']['signals']} signals, {r['counts']['outcomes']} outcomes, {r['counts']['live_trades']} live trades "
           f"({r['new_live_signals']} new live signals this cycle, {r['restored_signals']} restored from the mirror)",
-          f"- Baseline: `{r['baseline_id']}` ({r['baseline_status']})", ""]
+          f"- Research baseline: `{r['baseline_id']}` ({r['baseline_status']}); separate Z-score research family, NOT the deployed B/M/E/F scanner strategy.", ""]
     if r["changes"]:
         L += ["## What changed", ""] + [f"- {c}" for c in r["changes"]] + [""]
     else:
@@ -44,8 +44,29 @@ def render(r, ledger):
         L.append("")
     else:
         L += ["## Data", "", "No candle history found yet. Run `python fetch_history.py` (read-only) so research can start.", ""]
+    if "broker_confirmed" in r:
+        L += ["## Journal-recorded broker-confirmed PRACTICE results (separate from replay/shadow)", ""]
+        for strategy, summary in r["broker_confirmed"].items():
+            if summary["n"]:
+                L.append(f"- Strategy {strategy}: {summary['n']} settled trades; {summary['wins']} wins, {summary['losses']} losses, {summary['draws']} draws; recorded net {summary['net']}; known net values {summary['net_known']}/{summary['n']}.")
+        L.append("")
+    if "production_replay" in r:
+        pr = r["production_replay"]
+        L += ["## Production strategy historical replay (NOT broker-confirmed)", "",
+              "These results replay the production B/M/E/F entry functions on the supplied historical candles. They are research evidence only, not executed PRACTICE results or proof of profitability.",
+              f"- Payout assumption: {pr['payout_assumption']}; entry approximation: {pr['entry_model']}.",
+              f"- Valid assets: {len(pr['valid_assets'])}; rejected assets due to data quality: {len(pr['rejected_assets'])}.",
+              "- OTC and regular instruments are reported separately; exposure limits are applied per strategy and expiry.", ""]
+        for strategy, block in pr["strategies"].items():
+            L.append(f"### Strategy {strategy}: {block['signals_generated']} raw signals, {block['observations_after_exposure']} observations after exposure")
+            for market, expiries in block["markets"].items():
+                for expiry, summary in expiries.items():
+                    L.append(f"- {market}, {expiry}m: {_sum_line(summary)}")
+            L.append("")
+        if pr["rejected_assets"]:
+            L += ["Rejected market data:", ""] + [f"- {asset}: {reason}" for asset, reason in pr["rejected_assets"].items()] + [""]
     if "live_E" in r:
-        L += ["## Live signal record (Strategy E, 5-minute shadow outcomes)", "", f"- {_sum_line(r['live_E']['summary'])}",
+        L += ["## Strategy E journal shadow outcomes (2-minute expiry; not broker-confirmed)", "", f"- {_sum_line(r['live_E']['summary'])}",
               f"- Status {r['live_E']['status']}; deterioration {r['live_E_deterioration']['status']}", ""]
     a = r.get("analysis") or {}
     if a.get("losing_buckets") or a.get("threshold_leads"):

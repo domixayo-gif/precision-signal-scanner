@@ -16,6 +16,7 @@ from learning.ledger import Ledger
 from learning.registry import Registry
 from learning.safety import INVARIANTS, verify_scanner_invariants
 from learning.store import SignalStore
+from learning import production_replay
 
 MIN_TRAIN_TRADES = 60       # below this, loss analysis is noise
 RETEST_GROWTH = 1.3         # a rejected hypothesis is retried only after the data span grew by this factor
@@ -34,13 +35,17 @@ class Config:
 
 
 def load_history(history_dir):
-    candles = {}
+    candles, validation = {}, {}
     if history_dir and os.path.isdir(history_dir):
         for path in sorted(glob.glob(os.path.join(history_dir, "*.csv"))):
-            cs = load_candles_csv(path)
-            if cs:
-                candles[os.path.basename(path)[:-4]] = cs
-    return family.MarketData(candles)
+            asset = os.path.basename(path)[:-4]
+            cs, check = production_replay.read_csv_source(path)
+            validation[asset] = check
+            if check.get("valid") and cs:
+                candles[asset] = cs
+    data = family.MarketData(candles)
+    data.source_validation = validation
+    return data
 
 
 def _load_criteria(cfg, ledger):
@@ -84,8 +89,8 @@ def run_cycle(cfg):
     criteria = _load_criteria(cfg, ledger)
     registry = Registry(cfg.state_dir, ledger)
     if registry.baseline_id() is None:
-        gid = registry.create(family.DEFAULT_PARAMS, None, "genesis: the live Strategy E rule as deployed (never validated)", "genesis_unvalidated")
-        registry.set_baseline(gid, "genesis seed: current live rule, measured but unvalidated")
+        gid = registry.create(family.DEFAULT_PARAMS, None, "genesis: separate Z-score research family; NOT the deployed Strategy E rule", "genesis_unvalidated")
+        registry.set_baseline(gid, "genesis seed: unvalidated Z-score research baseline; not a production strategy")
 
     store = SignalStore(os.path.join(cfg.state_dir, "signals.db"))
     mirror = os.path.join(cfg.state_dir, "signals.jsonl")
@@ -102,6 +107,11 @@ def run_cycle(cfg):
     out = {"now": now, "ledger_ok": True, "restored_signals": restored, "new_live_signals": live_new, "criteria": criteria.to_dict(),
            "span": list(span), "experiments": [], "forward": [], "changes": []}
     if have_data:
+        # This report is replayed through the exact production B/M/E/F signal functions.
+        # It is historical candle evidence only and is never allowed to promote or change a live strategy.
+        out["production_replay"] = production_replay.replay_production(data, criteria.payout)
+        out["market_data_manifest"] = production_replay.write_manifest(
+            cfg.history_dir, os.path.join(cfg.state_dir, "market_data_manifest.json"))
         verdicts = []
         for vid, v in registry.state()["versions"].items():
             if v["status"] != "backtest_validated":
@@ -138,7 +148,8 @@ def run_cycle(cfg):
         out["deterioration"] = evaluation.detect_deterioration(trades, criteria)
         if out["deterioration"]["status"] == "DETERIORATING":
             ledger.append("deterioration_alert", {"version": base_id, "details": out["deterioration"]["reasons"]})
-    live = [o for o in store.observations(strategy="E", source="live_journal") if o["expiry"] == 5]
+    out["broker_confirmed"] = {strategy: store.broker_summary(strategy) for strategy in ("B", "M", "E", "F")}
+    live = [o for o in store.observations(strategy="E", source="live_journal") if o["expiry"] == 2]
     if live:
         out["live_E"] = evaluation.evaluate(live, criteria)
         out["live_E_deterioration"] = evaluation.detect_deterioration(live, criteria)

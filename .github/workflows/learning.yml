@@ -28,7 +28,7 @@ jobs:
       - name: Install requirements
         run: python -m pip install -r requirements.txt
       - name: Run learning tests
-        run: python -m unittest test_learning test_broker_evidence test_signal_journal test_strategy_review test_strategy_e_system
+        run: python -m unittest test_learning test_production_replay test_backtest_production test_broker_evidence test_signal_journal test_strategy_review test_strategy_e_system
       - name: Restore persistent memory from the bot-state branch
         run: |
           if git ls-remote --exit-code --heads origin bot-state >/dev/null 2>&1; then

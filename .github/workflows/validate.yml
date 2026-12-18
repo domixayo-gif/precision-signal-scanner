@@ -2,6 +2,7 @@ name: Validate Breakout & Retest Scanner
 
 on:
   push:
+    branches: [main]
     paths:
       - "REDESIGN_ROADMAP.md"
       - "scanner.py"
@@ -23,6 +24,8 @@ on:
       - "test_broker_evidence.py"
       - "test_signal_journal.py"
       - "test_learning.py"
+      - "test_production_replay.py"
+      - "test_backtest_production.py"
       - "session_reporting.py"
       - "test_session_reporting.py"
       - "breakout_retest_filter.py"
@@ -51,7 +54,7 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -66,4 +69,4 @@ jobs:
           python -m py_compile scanner.py ema_trade_history.py scanner_health.py batch_manager.py strategy_overlay.py zscore_strategy.py session_reporting.py breakout_retest_filter.py trend_filter.py execution_guard.py broker_results.py ema_strategy.py runtime_safety.py supervisor.py order_tracking.py account_mode.py risk_limits.py remote_state.py tournament_policy.py tournament_sim.py market_conditions.py expiry_policy.py trade_stats.py signal_journal.py backtest.py fetch_history.py
           python -m compileall -q learning
       - name: Run breakout/retest, exposure, and broker-result regression tests
-        run: python -m unittest test_breakout_retest_filter test_trend_filter test_execution_guard test_broker_results test_ema_trade_history test_zscore_strategy test_ema_strategy test_fusion_strategy test_session_reporting test_runtime_safety test_order_tracking test_account_mode test_execution_flow test_scan_candle_counts test_safety_stops test_remote_state test_tournament test_adaptive_expiry test_learning test_broker_evidence test_signal_journal test_batch_manager test_strategy_review test_scanner_health test_strategy_e_system -v
+        run: python -m unittest test_breakout_retest_filter test_trend_filter test_execution_guard test_broker_results test_ema_trade_history test_zscore_strategy test_ema_strategy test_fusion_strategy test_session_reporting test_runtime_safety test_order_tracking test_account_mode test_execution_flow test_scan_candle_counts test_safety_stops test_remote_state test_tournament test_adaptive_expiry test_learning test_production_replay test_backtest_production test_broker_evidence test_signal_journal test_batch_manager test_strategy_review test_scanner_health test_strategy_e_system -v

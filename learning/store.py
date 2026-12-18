@@ -60,7 +60,12 @@ class SignalStore:
     def ingest_journal(self, snapshot, source="live_journal"):
         """Fold in a SignalJournal snapshot ({'rows': [...]}) written by the scanner. Returns the number of new signals."""
         added = 0
-        for row in (snapshot or {}).get("rows", []):
+        payload = snapshot or {}
+        indexed_rows = {}
+        for row in list(payload.get("rows", [])) + list(payload.get("pending", [])):
+            if row.get("id"):
+                indexed_rows[str(row["id"])] = row
+        for row in indexed_rows.values():
             if not row.get("id") or not row.get("direction"):
                 continue
             sig = {"id": row["id"], "strategy": row.get("strategy") or "?", "asset": row.get("asset") or "?",
@@ -100,6 +105,38 @@ class SignalStore:
             d["conditions"] = json.loads(d["conditions"] or "{}")
             out.append(d)
         return out
+
+    def broker_trades(self, strategy=None):
+        """Return journal-linked, settled broker trades; distinct from shadow outcomes."""
+        query = ("SELECT s.strategy,s.asset,s.direction,s.ts,s.day,l.signal_id,l.order_id,l.expiry,l.stake,l.outcome,l.net "
+                 "FROM signals s JOIN live_trades l ON l.signal_id=s.id WHERE l.outcome IS NOT NULL")
+        args = []
+        if strategy is not None:
+            query += " AND s.strategy=?"
+            args.append(str(strategy).upper())
+        query += " ORDER BY s.ts,l.order_id"
+        return [dict(row) for row in self.db.execute(query, args)]
+
+    def broker_summary(self, strategy=None):
+        """Summarize settled broker results using recorded net P/L where available."""
+        rows = self.broker_trades(strategy)
+        def result(row):
+            value = str(row.get("outcome") or "").strip().lower()
+            return "win" if value in ("win", "won") else "loss" if value in ("loss", "lost") else "draw" if value in ("draw", "tie") else "unknown"
+        wins = sum(result(r) == "win" for r in rows)
+        losses = sum(result(r) == "loss" for r in rows)
+        draws = sum(result(r) == "draw" for r in rows)
+        nets = [float(r["net"]) for r in rows if r.get("net") is not None]
+        gross_win = sum(x for x in nets if x > 0)
+        gross_loss = -sum(x for x in nets if x < 0)
+        decided = wins + losses
+        return {"n": len(rows), "wins": wins, "losses": losses, "draws": draws,
+                "unknown_outcomes": len(rows) - wins - losses - draws,
+                "win_rate": wins / decided if decided else None,
+                "net_known": len(nets), "net": round(sum(nets), 2) if nets else None,
+                "expectancy": round(sum(nets) / len(nets), 4) if len(nets) == len(rows) and rows else None,
+                "profit_factor": round(gross_win / gross_loss, 4) if gross_loss else (None if not gross_win else "infinite"),
+                "order_ids": [r["order_id"] for r in rows]}
 
     def counts(self):
         row = self.db.execute("SELECT (SELECT COUNT(*) FROM signals) s, (SELECT COUNT(*) FROM outcomes) o, "

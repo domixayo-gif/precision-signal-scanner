@@ -46,12 +46,12 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 - [ ] Review PR #41 diff with the owner and obtain approval before merge/deployment.
 
 ### Phase 3 — strategy-specific historical replay
-- [x] Confirm that backtest.py already replays B, M, E and F through the production signal functions.\n- [ ] Add regression tests for replay timing, closed-candle boundaries, expiry pricing and exposure constraints.\n- [ ] Integrate this strategy-specific replay into the learning/promotion workflow instead of relying on the separate Z-score research family.
+- [x] Confirm that backtest.py already replays B, M, E and F through the production signal functions.\n- [x] Add regression tests for replay timing, closed-candle boundaries, expiry pricing and exposure constraints.\n- [x] Integrate production B/M/E/F replay into each learning-cycle report (research-only; it cannot promote or change a live strategy).\n- [ ] Design independent promotion gates for production-strategy candidates; do not reuse Z-family registry results.
 - [ ] Use closed candles only and reproduce live signal timing, entry delay, expiry timestamp, payout and execution constraints.
 - [ ] Test replay outputs against recorded scanner signals and broker timestamps.
 - [ ] Separate regular and OTC instruments and report their results independently.
 - [ ] Store immutable market-data snapshots with source, time range, asset, timeframe, and integrity hashes.
-- [ ] Reject any backtest with lookahead, missing candles, duplicate bars, or invalid execution assumptions.
+- [x] Reject source assets with lookahead-unsafe, missing 1-minute bars, duplicate timestamps, or invalid OHLC data before production replay.\n- [ ] Verify replay entry-price approximation and broker expiry settlement against timestamped broker fills before using replay as promotion evidence.
 
 ### Phase 4 — fair strategy research and competition
 - [ ] Compare strategies on the same instruments, dates, and market regimes.
@@ -112,9 +112,9 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 - Within those 52 settled trades: Strategy E had 43 trades (23 wins, 20 losses, -$0.91 recorded net); Strategy M had 9 trades (4 wins, 5 losses, -$1.76 recorded net).
 - In the saved journal shards, 35 of 43 Strategy E trades had a matching journal row; 33 of those 35 matched the shadow outcome at the traded expiry and 2 disagreed. Eight trades lacked a resolvable journal link in the inspected shards.
 - Those are historical saved-snapshot findings only, not current live status and not a profitability claim.
-- The learning workflow has no archived batch to review in that snapshot. The latest learning report is a separate scheduled shadow/research report and must not be mistaken for a completed broker-batch review.\n- The existing backtest.py replays the production B/M/E/F strategy functions, but the current learning.engine research family is a separate Z-score system; its genesis baseline is incorrectly described as the live Strategy E rule. Phase 3 must correct that naming and integrate the production-strategy replay.
+- The learning workflow has no archived batch to review in that snapshot. The latest learning report is a separate scheduled shadow/research report and must not be mistaken for a completed broker-batch review.\n- The existing backtest.py replays production B/M/E/F entry functions. The Z-score family is separate research, not Strategy E; its descriptions and the live Strategy E shadow-expiry filter have been corrected. Production replay now appears in learning-cycle reports, with regular and OTC assets separated and invalid data excluded. It remains historical replay, not broker-confirmed proof.
 - PR #39's test-only fix has green checks on its latest head but remains open and unmerged.
-- PR #40 contains Phase 1 broker-evidence work and is intentionally a draft pending validation and review.
+- PR #40 contains Phase 1 broker-evidence work; latest tested commit passed CI, but merge remains owner-controlled.\n- PR #41 contains Phase 2 journal durability; latest tested commit passed 300 tests, but merge remains owner-controlled.\n- PR #42 is Phase 3 production replay and must pass its own CI before review.
 
 ## Completion rule
 
