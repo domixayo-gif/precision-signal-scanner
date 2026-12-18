@@ -31,6 +31,9 @@ def _split_one(signals, expiry, start_ts, end_ts):
     validation_end = start_ts + int((end_ts - start_ts) * 0.80)
     accepted = backtest.apply_exposure(signals, expiry)
     buckets = {"train": [], "validation": [], "holdout": []}
+    active_days = {"train": set(), "validation": set(), "holdout": set()}
+    intervals = {"train": (start_ts, train_end), "validation": (train_end, validation_end),
+                 "holdout": (validation_end, end_ts)}
     purged = 0
     for signal in accepted:
         shadow = signal.get("shadow", {}).get(expiry)
@@ -38,18 +41,26 @@ def _split_one(signals, expiry, start_ts, end_ts):
             continue
         stamp, settled = int(signal["ts"]), int(shadow["end_ts"])
         result = shadow["result"]
-        if stamp < start_ts or settled > end_ts:
-            purged += 1
-        elif settled < train_end:
-            buckets["train"].append(result)
+        bucket = None
+        if stamp >= start_ts and settled < train_end:
+            bucket = "train"
         elif stamp >= train_end and settled < validation_end:
-            buckets["validation"].append(result)
-        elif stamp >= validation_end:
-            buckets["holdout"].append(result)
-        else:
+            bucket = "validation"
+        elif stamp >= validation_end and settled <= end_ts:
+            bucket = "holdout"
+        if bucket is None:
             purged += 1
+        else:
+            buckets[bucket].append(result)
+            active_days[bucket].add(stamp // 86400)
+    coverage = {}
+    for name, (lo, hi) in intervals.items():
+        total_days = max(0, ((hi - 1) // 86400 - lo // 86400 + 1)) if hi > lo else 0
+        active = len(active_days[name])
+        coverage[name] = {"calendar_days": total_days, "active_trade_days": active,
+                          "no_trade_days": max(0, total_days - active)}
     return {"train": buckets["train"], "validation": buckets["validation"], "holdout": buckets["holdout"],
-            "purged_boundary_or_range": purged,
+            "coverage": coverage, "purged_boundary_or_range": purged,
             "boundaries": {"start_ts": start_ts, "train_end_ts": train_end,
                            "validation_end_ts": validation_end, "end_ts": end_ts}}
 
@@ -76,6 +87,7 @@ def compare_strategies(all_signals, asset_metadata, payout=DEFAULT_PAYOUT):
                 }
                 holdout = split["holdout"]
                 per_expiry[str(expiry)]["holdout_luck"] = stats.luck_assessment(holdout, payout, n_tests=test_count)
+                per_expiry[str(expiry)]["coverage"] = split["coverage"]
                 per_expiry[str(expiry)]["purged_boundary_or_range"] = split["purged_boundary_or_range"]
                 per_expiry[str(expiry)]["boundaries"] = split["boundaries"]
             market_block["strategies"][strategy] = {"signals_in_common_window": len(signals), "expiries": per_expiry}
