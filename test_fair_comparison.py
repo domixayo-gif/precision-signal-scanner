@@ -1,0 +1,46 @@
+import unittest
+
+from learning.fair_comparison import common_windows, compare_strategies, _split_one
+
+
+class FairComparisonTests(unittest.TestCase):
+    def test_common_windows_use_intersection_of_asset_dates_by_market_type(self):
+        metadata = {
+            "EURUSD": {"start_ts": 100, "end_ts": 1000},
+            "GBPUSD": {"start_ts": 200, "end_ts": 900},
+            "EURUSD-OTC": {"start_ts": 50, "end_ts": 800},
+            "GBPUSD-OTC": {"start_ts": 150, "end_ts": 700},
+        }
+        windows = common_windows(metadata)
+        self.assertEqual(windows["REGULAR"]["start_ts"], 200)
+        self.assertEqual(windows["REGULAR"]["end_ts"], 960)
+        self.assertEqual(windows["OTC"]["start_ts"], 150)
+        self.assertEqual(windows["OTC"]["end_ts"], 760)
+
+    def test_split_purges_boundary_crossing_trades(self):
+        signals = [
+            {"asset": "EURUSD", "ts": 1100, "shadow": {2: {"result": "win", "end_ts": 1200}}},
+            {"asset": "EURUSD", "ts": 1400, "shadow": {2: {"result": "loss", "end_ts": 1500}}},
+            {"asset": "EURUSD", "ts": 1610, "shadow": {2: {"result": "win", "end_ts": 1700}}},
+            {"asset": "EURUSD", "ts": 1810, "shadow": {2: {"result": "loss", "end_ts": 1900}}},
+            {"asset": "EURUSD", "ts": 1550, "shadow": {2: {"result": "win", "end_ts": 1650}}},
+        ]
+        result = _split_one(signals, 2, 1000, 2000)
+        self.assertEqual(result["train"], ["win", "loss"])
+        self.assertEqual(result["validation"], ["win"])
+        self.assertEqual(result["holdout"], ["loss"])
+        self.assertEqual(result["purged_boundary_or_range"], 1)
+
+    def test_all_strategies_are_compared_with_multiple_testing_adjustment(self):
+        metadata = {"EURUSD": {"start_ts": 1000, "end_ts": 2000}}
+        signals = [{"asset": "EURUSD", "ts": 1810, "shadow": {2: {"result": "win", "end_ts": 1900}}}]
+        all_signals = {s: signals if s == "E" else [] for s in ("B", "M", "E", "F")}
+        result = compare_strategies(all_signals, metadata, payout=0.83)
+        self.assertEqual(result["tests_adjusted_for"], 16)
+        e = result["markets"]["REGULAR"]["strategies"]["E"]["expiries"]["2"]
+        self.assertEqual(e["holdout"]["n"], 1)
+        self.assertEqual(e["holdout_luck"]["tests_adjusted_for"], 16)
+
+
+if __name__ == "__main__":
+    unittest.main()
