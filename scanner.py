@@ -746,6 +746,7 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
                 timed_out = True
                 timeouts += 1
                 rejected["candle timeout"] = rejected.get("candle timeout", 0) + 1
+                _append_scan_decision(decisions, strategy, asset, "rejected", "candle timeout")
                 if timeouts >= 2 or not ensure_connection():
                     break
                 continue
@@ -776,6 +777,7 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
                         asset, initial_closed_count, len(closed), MIN_CLOSED_CANDLES
                     )
                     rejected["insufficient closed candles"] = rejected.get("insufficient closed candles", 0) + 1
+                    _append_scan_decision(decisions, strategy, asset, "rejected", "insufficient closed candles")
             if len(closed) >= MIN_CLOSED_CANDLES:
                 candidate, retest = build_entry_signal(asset, closed, CANDLE_SECONDS)
                 if candidate is None:
@@ -784,6 +786,7 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
                     else:
                         reason = "; ".join(retest.reasons) if retest.reasons else retest.state.value
                         rejected[reason] = rejected.get(reason, 0) + 1
+                        _append_scan_decision(decisions, strategy, asset, "rejected", reason)
                 else:
                     candidate.update({"strategy": "B", "generation": generation,
                                       "expiry_minutes": 2,
@@ -793,6 +796,7 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
                     trend_candles = fetch_candles(asset, timeframe=300, count=60)
                     if trend_candles is None:
                         rejected["5-minute trend data unavailable"] = rejected.get("5-minute trend data unavailable", 0) + 1
+                        _append_scan_decision(decisions, strategy, asset, "rejected", "5-minute trend data unavailable", candidate)
                         trend_candles = []
                     now = int(time.time())
                     closed_trend = [c for c in trend_candles
@@ -804,6 +808,7 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
                     if trend != required_trend:
                         reason = "5-minute trend unclear/sideways" if trend == "sideways" else "1-minute setup disagrees with 5-minute trend"
                         rejected[reason] = rejected.get(reason, 0) + 1
+                        _append_scan_decision(decisions, strategy, asset, "rejected", reason, candidate)
                         logging.info("Trend filter blocked %s %s: 5m trend=%s required=%s",
                                      asset, candidate["direction"].upper(), trend, required_trend)
                     else:
@@ -814,8 +819,10 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
                         age = time.time() - stamp
                         if age > MAX_SIGNAL_AGE_SECONDS or age < -5:
                             rejected["first retest signal stale"] = rejected.get("first retest signal stale", 0) + 1
+                            _append_scan_decision(decisions, strategy, asset, "rejected", "first retest signal stale", candidate)
                         elif not annotate_signal(candidate, strategy, closed, closed_trend, candles, "1m+5m", require_journal=(AUTO_MODE and not manual)):
                             rejected["evidence: regime below break-even"] = rejected.get("evidence: regime below break-even", 0) + 1
+                            _append_scan_decision(decisions, strategy, asset, "rejected", candidate.get("expiry_reason") or "evidence: regime below break-even", candidate)
                         elif manual:
                             candidate["entry_time"] = max(int(time.time()), stamp)
                             signal_key = f"{strategy}:{asset}"
@@ -824,17 +831,26 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
                                 MANUAL_SIGNAL_SENT_BY_ASSET[signal_key] = str(stamp)
                                 if len(results) <= TOP_SIGNALS:
                                     send_signal(candidate, manual=True)
+                                _append_scan_decision(decisions, strategy, asset, "reported_manual", "valid setup reported; no order", candidate)
                             else:
                                 rejected["setup already reported"] = rejected.get("setup already reported", 0) + 1
+                                _append_scan_decision(decisions, strategy, asset, "rejected", "setup already reported", candidate)
                         elif LAST_SIGNAL_BY_ASSET.get(f"{strategy}:{asset}") != str(stamp):
                             results.append(candidate)
                             if (auto_eligible and AUTO_MODE and strategy == ACTIVE_STRATEGY
                                     and generation == STRATEGY_GENERATION):
                                 # Submit fresh setups through the main loop immediately,
                                 # without waiting for the remaining symbols in this batch.
-                                queue_auto_signal(candidate, auto_generation)
+                                queued = queue_auto_signal(candidate, auto_generation)
+                                _append_scan_decision(decisions, strategy, asset, "queued_for_execution" if queued else "candidate_not_queued",
+                                                      "" if queued else "AUTO queue refused", candidate)
                                 logging.info("Fresh first-retest setup queued for immediate execution: %s %s (5m trend=%s)",
                                              asset, candidate["direction"].upper(), trend)
+                            else:
+                                _append_scan_decision(decisions, strategy, asset, "valid_candidate", "not auto-eligible in this scan", candidate)
+                        else:
+                            _append_scan_decision(decisions, strategy, asset, "rejected", "signal already handled", candidate)
+                            rejected["signal already handled"] = rejected.get("signal already handled", 0) + 1
             if index % PROGRESS_EVERY == 0:
                 logging.info("Scan progress %d/%d; valid first retests=%d", index, len(batch), len(results))
             time.sleep(REQUEST_PAUSE_SECONDS)
@@ -849,6 +865,7 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
         LAST_SCAN_SCANNED, LAST_SCAN_TOTAL = scanned, total
         LAST_SCAN_TIMED_OUT, LAST_SCAN_ERROR = timed_out, error_text
         LAST_REJECTIONS = dict(sorted(rejected.items(), key=lambda item: item[1], reverse=True)[:8])
+        LAST_SCAN_DECISIONS = decisions[-MAX_SCAN_DECISIONS:]
         logging.info("Breakout/retest scan finished: scanned=%d/%d valid_retests=%d timeout=%s error=%s",
                      scanned, total, len(results), timed_out, error_text or "none")
         logging.info("Top rejection reasons (B): %s", "; ".join(f"{k}: {v}" for k, v in list(LAST_REJECTIONS.items())[:4]) or "none")
