@@ -186,7 +186,7 @@ def clear_pending_execution_queue():
     return cleared
 
 
-def annotate_signal(signal, strategy, closed, closed_5m, candles, timeframe):
+def annotate_signal(signal, strategy, closed, closed_5m, candles, timeframe, require_journal=False):
     """Describe market conditions, pick the expiry (evidence-gated) and journal the signal.
 
     Returns False only when the committed evidence says this regime is confidently below break-even.
@@ -197,7 +197,11 @@ def annotate_signal(signal, strategy, closed, closed_5m, candles, timeframe):
         decision = decide_expiry(strategy, conditions, EXPIRY_EVIDENCE)
         confidence = confidence_score(conditions, str(signal.get("direction", "")))
         entry_price = float(candles[-1]["close"])   # latest price seen in this scan
-        signal["journal_id"] = JOURNAL.record_signal(signal, conditions, decision, confidence, entry_price, timeframe)
+        signal["journal_id"] = JOURNAL.record_signal(signal, conditions, decision, confidence, entry_price, timeframe,
+                                                             force=require_journal)
+        if require_journal and not signal.get("journal_id"):
+            logging.error("AUTO signal refused: a durable journal ID could not be created.")
+            return False
         signal["market_regime"], signal["expiry_reason"] = decision.regime, decision.reason
         if decision.avoid:
             logging.info("Signal skipped by evidence: %s %s regime=%s (%s)", strategy, signal.get("asset"), decision.regime, decision.reason)
@@ -208,7 +212,32 @@ def annotate_signal(signal, strategy, closed, closed_5m, candles, timeframe):
         signal["expiry_minutes"] = int(decision.expiry)
     except Exception:
         logging.exception("Adaptive expiry annotation failed; using the strategy's existing expiry.")
+        if require_journal:
+            return False
     return True
+
+
+def persist_signal_before_order(signal):
+    """Persist the signal context before an AUTO order can be sent."""
+    jid = str(signal.get("journal_id") or "")
+    if not jid:
+        return False
+    try:
+        row = JOURNAL.get_row(jid)
+        if row is None:
+            return False
+        JOURNAL.save()
+        if GITHUB_TOKEN and GITHUB_REPOSITORY:
+            day = time.strftime("%Y-%m-%d", time.gmtime(int(row.get("ts", 0))))
+            store = _remote_store(f"journal/{day}.json")
+            if store is None:
+                return False
+            snap = JOURNAL.snapshot(day)
+            store.save(snap)
+        return True
+    except Exception as exc:
+        logging.error("Could not persist signal %s before order: %s", jid, exc)
+        return False
 
 
 def queue_auto_signal(signal, expected_generation=None):
@@ -741,7 +770,7 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
                         age = time.time() - stamp
                         if age > MAX_SIGNAL_AGE_SECONDS or age < -5:
                             rejected["first retest signal stale"] = rejected.get("first retest signal stale", 0) + 1
-                        elif not annotate_signal(candidate, strategy, closed, closed_trend, candles, "1m+5m"):
+                        elif not annotate_signal(candidate, strategy, closed, closed_trend, candles, "1m+5m", require_journal=(AUTO_MODE and not manual)):
                             rejected["evidence: regime below break-even"] = rejected.get("evidence: regime below break-even", 0) + 1
                         elif manual:
                             candidate["entry_time"] = max(int(time.time()), stamp)
@@ -907,7 +936,7 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
                              strategy, asset, str(signal.get("direction", "")).upper(), age)
                 if age > MAX_SIGNAL_AGE_SECONDS or age < -5:
                     rejected["signal candle is stale"] = rejected.get("signal candle is stale", 0) + 1
-                elif not annotate_signal(signal, strategy, closed, closed_trend, candles, "1m" if strategy == "M" else "1m+5m"):
+                elif not annotate_signal(signal, strategy, closed, closed_trend, candles, "1m" if strategy == "M" else "1m+5m", require_journal=(AUTO_MODE and not manual)):
                     rejected["evidence: regime below break-even"] = rejected.get("evidence: regime below break-even", 0) + 1
                 elif manual:
                     if MANUAL_SIGNAL_SENT_BY_ASSET.get(signal_key) != str(stamp):
@@ -1411,6 +1440,10 @@ def execute_signal(signal):
     if ACCOUNT.is_real and order_stake > ACCOUNT.max_stake:
         set_auto(False, "Stake exceeds LIVE_MAX_STAKE")
         telegram_send("🛑 AUTO OFF: stake exceeds LIVE_MAX_STAKE; no order placed.")
+        return False
+    # Every accepted order must be traceable to a durable signal record before broker execution.
+    if not persist_signal_before_order(signal):
+        logging.error("Refusing AUTO order for %s: signal journal could not be persisted.", asset)
         return False
     # Persist a reservation BEFORE sending: it counts against the cap and the $20 loss room even if the reply is lost.
     batch_key = f"req-{uuid.uuid4().hex[:12]}"
