@@ -69,10 +69,11 @@ class ObservabilityTests(unittest.TestCase):
 
     def test_missing_order_ids_are_visible_as_data_quality_failures(self):
         batch = {"batch": 9, "status": "closed", "trades": [
-            {"journal_id": "j1", "state": "won", "profit": 0.75, "strategy": "E"},
+            {"journal_id": "", "state": "won", "profit": 0.75, "strategy": "E"},
         ]}
         report = build_observability_report([batch], self.journal, now=self.now)
         self.assertEqual(report["data_quality"]["missing_broker_order_id"], 1)
+        self.assertEqual(report["data_quality"]["missing_journal_id"], 1)
         self.assertEqual(report["data_quality"]["journal_link_coverage"], 0.0)
 
     def test_missing_stake_does_not_produce_partial_per_stake_metrics(self):
