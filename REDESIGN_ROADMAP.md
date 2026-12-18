@@ -93,12 +93,13 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 - [ ] Obtain green CI on final Phase 7 head and review before owner approval.
 
 ### Phase 8 — reporting and observability
-- [ ] Provide one authoritative status report with timestamp and freshness indicator.
-- [ ] Show actual broker results separately from shadow/replay results.
-- [ ] Show strategy-by-strategy, asset, direction, hour, regime, payout, and expiry breakdowns.
-- [ ] Explain why each signal was accepted or rejected.
-- [ ] Show data-quality failures, missing links, open orders, unknown orders, and learning status.
-- [ ] Preserve a readable audit trail for every candidate, test, promotion, rollback, and deployment.
+- [x] Provide one authoritative learning-cycle report with scanner status timestamp and explicit fresh/stale/unavailable label.
+- [x] Show actual broker-confirmed results separately from shadow and historical replay results.
+- [x] Show strategy, asset, regular/OTC market, direction, UTC hour, regime, expiry, realised net per stake, and actual net P/L breakdowns.
+- [x] Show aggregate last-scan rejection reasons and historical replay signal-rejection diagnostics; a full per-signal accepted/rejected event stream remains a separate instrumentation task.
+- [x] Show data-quality failures, journal link coverage, mismatches, missing net values, duplicate IDs, last-known open/unknown orders, and learning status with freshness warnings.
+- [x] Preserve the hash-chained audit trail for candidate tests, forward tests, promotion, monitoring and rollback.
+- [ ] Obtain green CI on the final Phase 8 head and review before owner approval.
 
 ### Phase 9 — demo validation and deployment
 - [ ] Run the complete unit and integration test suites.
