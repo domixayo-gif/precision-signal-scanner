@@ -259,6 +259,51 @@ class Put409Http(FakeHttp):
                 self.active -= 1
 
 
+class JournalPreOrderPersistenceTests(unittest.TestCase):
+    def test_concurrent_pre_order_writes_publish_complete_non_stale_snapshots(self):
+        journal = SignalJournal(os.path.join(tempfile.mkdtemp(), "journal.json"), expiries=(2,), max_per_hour=0)
+        decision = types.SimpleNamespace(expiry=2, reason="test", source="test", avoid=False)
+        signals = []
+        for asset, stamp in (("EURUSD", 1000), ("GBPUSD", 2000)):
+            sig = {"strategy": "E", "asset": asset, "direction": "call", "candle_time": stamp}
+            sig["journal_id"] = journal.record_signal(sig, {"regime": "trend"}, decision, 0.5, 1.1, "1m", now=1200 + stamp, force=True)
+            signals.append(sig)
+
+        class Store:
+            def __init__(self):
+                self.active = 0
+                self.max_active = 0
+                self.snapshots = []
+                self.guard = threading.Lock()
+            def save(self, snapshot):
+                with self.guard:
+                    self.active += 1
+                    self.max_active = max(self.max_active, self.active)
+                time.sleep(0.02)
+                self.snapshots.append(snapshot)
+                with self.guard:
+                    self.active -= 1
+                return True
+
+        store = Store()
+        errors = []
+        def persist(sig):
+            try:
+                if not scanner.persist_signal_before_order(sig):
+                    errors.append("persistence refused")
+            except Exception as exc:
+                errors.append(str(exc))
+        with mock.patch.object(scanner, "JOURNAL", journal), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \\
+             mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), mock.patch.object(scanner, "_remote_store", lambda path: store):
+            threads = [threading.Thread(target=persist, args=(sig,)) for sig in signals]
+            [thread.start() for thread in threads]
+            [thread.join(5) for thread in threads]
+        self.assertEqual(errors, [])
+        self.assertEqual(store.max_active, 1)
+        self.assertEqual(len(store.snapshots), 2)
+        self.assertTrue(all(len(snap["pending"]) == 2 for snap in store.snapshots))
+
+
 class Persistence409Tests(unittest.TestCase):
     def store(self, http, path="batch_state.json"):
         return GitHubFileStore("t", "o/r", "bot-state", path, http=http, sleep=lambda s: None)
