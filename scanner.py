@@ -1295,7 +1295,7 @@ def _track_order_result(client, order_id, asset, direction, stake, expiry_minute
             client, order_id, lock=client_api_lock(client),
             timeout=expiry_minutes * 60 + RESULT_EXTRA_WAIT_SECONDS)
     except Exception as exc:
-        DAILY.record_assumed_loss(stake)
+        DAILY.record_assumed_loss(stake, event_id=f"order:{order_id}")
         BATCH.record_unverified(order_id)   # unknown result counts as a full loss of the stake
         JOURNAL.record_trade_result(order_id, "UNVERIFIED", None)
         with STATE_LOCK:
@@ -1311,7 +1311,7 @@ def _track_order_result(client, order_id, asset, direction, stake, expiry_minute
         telegram_send(f"⚠️ RESULT NOT VERIFIED\nOrder {order_id} ({display_asset(asset)} {direction.upper()}).\nIt is excluded from P/L. Reason: {str(exc)[:180]}")
         send_session_report_if_ready()
         return
-    DAILY.record(net_profit)
+    DAILY.record(net_profit, event_id=f"order:{order_id}")
     BATCH.record_result(order_id, net_profit)
     outcome = classify_profit(net_profit)
     JOURNAL.record_trade_result(order_id, outcome, net_profit)
@@ -1463,7 +1463,7 @@ def _reconcile_unknown_order(client, result_queue, reserved_key, ctx, requested_
                                  ctx["available_balance"], ctx["candle_time"], requested_at,
                                  reserved_key=reserved_key, late=True, batch_key=ctx.get("batch_key"))
         return
-    DAILY.record_assumed_loss(stake)
+    DAILY.record_assumed_loss(stake, event_id=f"unknown:{ctx.get('batch_key') or reserved_key}")
     BATCH.record_unverified(ctx.get("batch_key"))   # acceptance unknown: counted as a full loss and against the cap
     # Keep the asset reservation until the requested expiry plus grace has elapsed.
     # The broker may have accepted the order even when neither response nor history is available yet.
