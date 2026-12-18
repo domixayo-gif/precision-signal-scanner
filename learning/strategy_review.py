@@ -1,4 +1,4 @@
-"""Loss review for the strategy that is ACTUALLY trading (B, M or F), triggered by a batch that hit its loss limit.
+"""Loss review for the strategy that is ACTUALLY trading (B, M or F), triggered by a closed batch.
 
 Pipeline (every step is recorded in the hash-chained ledger):
   1. read the closed batch (batches/batch-NNNN.json written by the scanner) and decide WHICH strategy traded;
@@ -320,6 +320,8 @@ def forward_check_actual(base_trades, candidate_trades, criteria, invalid_links=
     reasons = []
     if candidate["expectancy"] is None or candidate["expectancy"] <= 0:
         reasons.append("candidate's exact broker net expectancy is not positive")
+    if candidate["max_drawdown"] > criteria.max_drawdown_units * 2:
+        reasons.append(f"candidate forward drawdown {candidate['max_drawdown']} exceeds the safety research gate")
     if delta < experiments.MARGIN or lo <= 0 or p_value >= alpha:
         reasons.append(f"candidate's broker-net improvement is not statistically clear (delta {delta:+.3f}, CI [{lo:+.3f},{hi:+.3f}], p={p_value:.4f}, adjusted alpha={alpha:.5f})")
     if retention < MIN_TOTAL_RETENTION:
