@@ -77,6 +77,9 @@ def render(r, ledger):
                         hold = split["holdout_luck"]
                         coverage = split["coverage"]
                         L.append(f"- {expiry}m — train: {_sum_line(split['train'])}; validation: {_sum_line(split['validation'])}; holdout: {_sum_line(split['holdout'])}; adjusted holdout p={hold['p_value_adjusted']} (n={hold['n']}); active/no-trade days train {coverage['train']['active_trade_days']}/{coverage['train']['no_trade_days']}, validation {coverage['validation']['active_trade_days']}/{coverage['validation']['no_trade_days']}, holdout {coverage['holdout']['active_trade_days']}/{coverage['holdout']['no_trade_days']}; purged={split['purged_boundary_or_range']}.")
+                        for split_name, regimes in split["by_regime"].items():
+                            for regime, summary in regimes.items():
+                                L.append(f"  - {split_name} regime={regime}: {_sum_line(summary)}")
                 L.append("")
         if pr["rejected_assets"]:
             L += ["Rejected market data:", ""] + [f"- {asset}: {reason}" for asset, reason in pr["rejected_assets"].items()] + [""]
