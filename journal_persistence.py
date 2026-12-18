@@ -1,7 +1,4 @@
 """Version-aware publication of the scanner signal journal to daily shared shards."""
-from contextlib import nullcontext
-
-
 def publish_shards(journal, day_stores):
     """Merge each remote shard before publishing; never overwrite a shard changed since it was read."""
     reads = []
@@ -31,7 +28,10 @@ def publish_shards(journal, day_stores):
                 store.save(snapshot)
     except Exception:
         lock = getattr(journal, "_lock", None)
-        with lock if lock is not None else nullcontext():
+        if lock is None:
             journal._mark_dirty()
+        else:
+            with lock:
+                journal._mark_dirty()
         raise
     return True
