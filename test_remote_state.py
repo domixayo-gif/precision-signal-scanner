@@ -50,7 +50,7 @@ class StoreTests(unittest.TestCase):
     def test_save_sends_branch_and_sha_and_retries_on_conflict(self):
         url = "https://api.github.com/repos/o/r/contents/f.json"
         http = FakeHttp({url: {"x": 1}}, put_codes=(409, 200))
-        self.assertTrue(GitHubFileStore("t", "o/r", "bot-state", "f.json", http=http).save({"net": -2}))
+        self.assertTrue(GitHubFileStore("t", "o/r", "bot-state", "f.json", http=http).save({"net": -2}, expected_sha="abc"))
         self.assertEqual(len(http.puts), 2)
         self.assertEqual(http.puts[-1]["branch"], "bot-state")
         self.assertEqual(http.puts[-1]["sha"], "abc")
