@@ -49,6 +49,16 @@ class BrokerEvidenceTests(unittest.TestCase):
         self.assertEqual(len(result["trades"]), 3)
         self.assertEqual(len(result["duplicate_orders"]), 1)
 
+    def test_incomplete_realised_net_is_not_reported_as_complete_total(self):
+        trades = build_executed_evidence(self.batches, self.rows)["trades"]
+        trades[0]["profit"] = None
+        summary = summarize_actual(trades)
+        self.assertFalse(summary["profit_values_complete"])
+        self.assertIsNone(summary["net"])
+        self.assertIsNone(summary["expectancy"])
+        self.assertIsNone(summary["profit_factor"])
+        self.assertIsNone(summary["max_drawdown"])
+
     def test_actual_summary_uses_recorded_broker_net_not_assumed_payout(self):
         summary = summarize_actual(build_executed_evidence(self.batches, self.rows)["trades"])
         self.assertEqual(summary["net"], 0.58)
