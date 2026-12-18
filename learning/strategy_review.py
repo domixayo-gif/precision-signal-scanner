@@ -406,8 +406,14 @@ def review_strategy(ledger, state_dir, batches, rows, strategy, batch_number, cr
     window = experiments.window_id(cut, span[1])
     prior = sum(1 for r in ledger.records("overlay_event") if r["payload"].get("event") == "tested" and r["payload"].get("window") == window)
     todo = []
+    pending_hypotheses = {candidate.get("hypothesis_id") for candidate in st["candidates"].values()
+                          if candidate.get("status") == "backtest_validated"}
     for h in generate_hypotheses(train, base_filters, criteria.payout, result["loss_concentrations"]):
         hid = _hid(strategy, base_filters, h["param"], h["value"])
+        if hid in pending_hypotheses:
+            h["verdict"], h["note"] = "WAITING_FOR_BROKER_FORWARD", "already passed historical validation; do not reuse forward data until the broker-confirmed forward gate resolves"
+            result["hypotheses"].append({**h, "id": hid})
+            continue
         if hid in st["tested"] and span_days < st["tested"][hid] * RETEST_GROWTH:
             h["verdict"], h["note"] = "SKIPPED", "already tested on essentially the same data"
             result["hypotheses"].append({**h, "id": hid})
