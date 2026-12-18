@@ -53,6 +53,16 @@ class FairComparisonTests(unittest.TestCase):
         self.assertEqual(result["coverage"]["validation"]["no_trade_days"], 1)
         self.assertEqual(result["coverage"]["holdout"]["no_trade_days"], 1)
 
+    def test_multiple_testing_adjustment_includes_both_market_classes(self):
+        metadata = {"EURUSD": {"start_ts": 1000, "end_ts": 2000},
+                    "EURUSD-OTC": {"start_ts": 1000, "end_ts": 2000}}
+        signals = {"E": [{"asset": "EURUSD", "ts": 1810, "shadow": {2: {"result": "win", "end_ts": 1900}}},
+                         {"asset": "EURUSD-OTC", "ts": 1810, "shadow": {2: {"result": "loss", "end_ts": 1900}}}]}
+        result = compare_strategies(signals, metadata, payout=0.83)
+        self.assertEqual(result["tests_adjusted_for"], 96)
+        self.assertEqual(result["markets"]["REGULAR"]["strategies"]["E"]["expiries"]["2"]["holdout_luck"]["tests_adjusted_for"], 96)
+        self.assertEqual(result["markets"]["OTC"]["strategies"]["E"]["expiries"]["2"]["holdout_luck"]["tests_adjusted_for"], 96)
+
     def test_all_strategies_are_compared_with_multiple_testing_adjustment(self):
         metadata = {"EURUSD": {"start_ts": 1000, "end_ts": 2000}}
         signals = [{"asset": "EURUSD", "ts": 1810, "regime": "trend", "shadow": {2: {"result": "win", "end_ts": 1900}}}]
