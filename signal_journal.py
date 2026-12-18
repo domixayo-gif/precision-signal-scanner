@@ -232,7 +232,8 @@ class SignalJournal:
                 return False
             self.decisions.append(item)
             self._decision_ids.add(did)
-            self._trim_decisions()
+            if len(self.decisions) > MAX_DECISION_ROWS or len(self.decisions) > MAX_DECISIONS_PER_DAY:
+                self._trim_decisions()
             self._mark_dirty()
             return True
 
