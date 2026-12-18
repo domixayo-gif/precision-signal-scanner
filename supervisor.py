@@ -16,7 +16,7 @@ import time
 from runtime_safety import setup_logging
 
 BACKOFF_START = 5
-BACKOFF_MAX = 300
+BACKOFF_MAX = 60
 STABLE_SECONDS = 600
 
 
