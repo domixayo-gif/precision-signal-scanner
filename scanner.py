@@ -121,6 +121,7 @@ except Exception:
 IQ, RUNNING, AUTO_MODE = None, True, False
 TELEGRAM_OFFSET = None
 STATE_LOCK = threading.RLock()
+JOURNAL_PUBLISH_LOCK = threading.RLock()
 CLIENT_LOCKS_GUARD = threading.Lock()
 CLIENT_LOCKS = {}
 RECONNECT_LOCK = threading.RLock()
@@ -223,18 +224,19 @@ def persist_signal_before_order(signal):
     if not jid:
         return False
     try:
-        row = JOURNAL.get_row(jid)
-        if row is None:
-            return False
-        JOURNAL.save()
-        if GITHUB_TOKEN and GITHUB_REPOSITORY:
-            day = time.strftime("%Y-%m-%d", time.gmtime(int(row.get("ts", 0))))
-            store = _remote_store(f"journal/{day}.json")
-            if store is None:
+        with JOURNAL_PUBLISH_LOCK:
+            row = JOURNAL.get_row(jid)
+            if row is None:
                 return False
-            snap = JOURNAL.snapshot(day)
-            store.save(snap)
-        return True
+            JOURNAL.save()
+            if GITHUB_TOKEN and GITHUB_REPOSITORY:
+                day = time.strftime("%Y-%m-%d", time.gmtime(int(row.get("ts", 0))))
+                store = _remote_store(f"journal/{day}.json")
+                if store is None:
+                    return False
+                snap = JOURNAL.snapshot(day)
+                store.save(snap)
+            return True
     except Exception as exc:
         logging.error("Could not persist signal %s before order: %s", jid, exc)
         return False
@@ -2042,13 +2044,16 @@ def publish_journal():
         return
     def worker():
         try:
-            JOURNAL.save()
-            for offset in (0, 1):   # today's and yesterday's shard (late results can still arrive)
-                day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - offset * 86400))
-                store = _remote_store(f"journal/{day}.json")
-                snap = JOURNAL.snapshot(day)
-                if store is not None and (snap["rows"] or snap.get("pending")):
-                    store.save(snap)
+            with JOURNAL_PUBLISH_LOCK:
+                if not JOURNAL.dirty:
+                    return
+                JOURNAL.save()
+                for offset in (0, 1):   # today's and yesterday's shard (late results can still arrive)
+                    day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - offset * 86400))
+                    store = _remote_store(f"journal/{day}.json")
+                    snap = JOURNAL.snapshot(day)
+                    if store is not None and (snap["rows"] or snap.get("pending")):
+                        store.save(snap)
         except Exception as exc:
             logging.warning("Could not save signal journal: %s", exc)
     threading.Thread(target=worker, daemon=True, name="journal-publisher").start()
@@ -2057,11 +2062,12 @@ def publish_journal():
 def load_remote_journal():
     def worker():
         try:
-            for offset in (0, 1):
-                day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - offset * 86400))
-                store = _remote_store(f"journal/{day}.json")
-                if store is not None:
-                    JOURNAL.merge_remote(store.load())
+            with JOURNAL_PUBLISH_LOCK:
+                for offset in (0, 1):
+                    day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - offset * 86400))
+                    store = _remote_store(f"journal/{day}.json")
+                    if store is not None:
+                        JOURNAL.merge_remote(store.load())
         except Exception as exc:
             logging.warning("Could not load the saved signal journal: %s", exc)
     threading.Thread(target=worker, daemon=True, name="journal-loader").start()
