@@ -44,10 +44,10 @@ def select_breakout_expiry(direction, trend_5m, trend_15m, strong_15m=False):
 
 # PURE BREAKOUT & RETEST — PRACTICE ONLY.
 BOT_NAME = "Breakout & Retest IQ Option Scanner"
-# Orders are placed ONLY when the environment variable ORDER_EXECUTION=demo is set.
-# Default (unset) = scan and alert only; no orders, even if AUTO was saved as ON.
+# DEMO order execution is enabled when ORDER_EXECUTION is unset or "demo"; set "off" to disable orders.
+# The batch manager is PRACTICE-only and every order still requires broker-verified PRACTICE mode.
 AUTO_TRADING_ALLOWED = order_execution_enabled()
-ACCOUNT = load_account_config(os.environ)   # PRACTICE unless the owner fully authorizes REAL (see LIVE_TRADING.md)
+ACCOUNT = load_account_config(os.environ)   # PRACTICE by default; batch_manager.PRACTICE_ONLY blocks REAL orders.
 ACCOUNT_MODE, ACCOUNT_LABEL = ACCOUNT.mode, ACCOUNT.label
 STAKE, EXPIRY_MINUTES, CANDLE_SECONDS, LOOKBACK_CANDLES = ACCOUNT.stake, 2, 60, 60
 STATE_BRANCH = os.getenv("STATE_BRANCH", "bot-state")
