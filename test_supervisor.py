@@ -21,9 +21,9 @@ class Child:
 class SupervisorTests(unittest.TestCase):
     def test_backoff_grows_to_cap_and_resets_after_stable_uptime(self):
         self.assertEqual(supervisor.next_backoff(5, 1), 10)
-        self.assertEqual(supervisor.next_backoff(150, 1), 300)
-        self.assertEqual(supervisor.next_backoff(300, 1), 300)
-        self.assertEqual(supervisor.next_backoff(300, 600), 5)
+        self.assertEqual(supervisor.next_backoff(40, 1), 60)
+        self.assertEqual(supervisor.next_backoff(60, 1), 60)
+        self.assertEqual(supervisor.next_backoff(60, 600), 5)
 
     def test_restart_limit_stops_repeated_crash_loop(self):
         delays = []
