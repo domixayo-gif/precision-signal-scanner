@@ -274,6 +274,10 @@ class StrategyELoopTests(Env):
         out = self.run_at(combined, T0 + 38 * self.DAY)
         self.assertEqual([m["verdict"] for m in out["monitored"]], ["HEALTHY"])
         self.assertTrue(os.path.exists(os.path.join(self.state, "overlay.json")))
+        tested_before = sum(1 for record in self.ledger().records("overlay_event") if record["payload"]["event"] == "monitor_tested")
+        self.run_at(combined, T0 + 39 * self.DAY)
+        tested_after = sum(1 for record in self.ledger().records("overlay_event") if record["payload"]["event"] == "monitor_tested")
+        self.assertEqual(tested_after, tested_before)  # no repeated significance test on unchanged broker data
 
     def test_a_promoted_filter_that_starts_hurting_is_rolled_back_automatically(self):
         rows = self.promote_e()
