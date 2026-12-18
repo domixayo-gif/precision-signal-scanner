@@ -3,7 +3,7 @@
   cycle    run one learning cycle          loop     run cycles forever, every --hours
   verify   check the ledger chain          history  print the version and baseline history
   restore  return to an earlier baseline   show     print the latest report
-  review-batches  review closed loss-limit batches of the strategy that actually traded, forward-test candidates
+  review-batches  review every closed batch, forward-test candidates, and report strategy eligibility
   overlay-retire  remove a promoted learned filter (the strategy returns to its original rules)
 """
 import argparse
@@ -27,6 +27,7 @@ def main(argv=None):
     ap.add_argument("--max-experiments", type=int, default=5)
     ap.add_argument("--batches-dir", default=os.getenv("BATCHES_DIR", "batches"))
     ap.add_argument("--repo-dir", default=".")
+    ap.add_argument("--active-strategy-file", default="", help="read-only active_strategy.json from bot-state")
     ap.add_argument("--strategy", default="")
     ap.add_argument("--version", default="")
     ap.add_argument("--reason", default="manual restore")
@@ -36,7 +37,8 @@ def main(argv=None):
     ledger = Ledger(os.path.join(a.state_dir, "ledger.jsonl"))
     if a.command == "review-batches":
         from learning import strategy_review
-        out = strategy_review.review_pending_batches(a.state_dir, a.batches_dir, a.journal or ["state/journal/*.json"], repo_dir=a.repo_dir)
+        out = strategy_review.review_pending_batches(a.state_dir, a.batches_dir, a.journal or ["state/journal/*.json"],
+                                                      repo_dir=a.repo_dir, active_strategy_file=a.active_strategy_file)
         print(json.dumps(out, indent=1, default=str))
         return 2 if out.get("aborted") else 0
     if a.command == "overlay-retire":
