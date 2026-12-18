@@ -68,6 +68,10 @@ def build_executed_evidence(batches, journal_rows):
             jid = str(raw.get("journal_id") or "")
             row = journal.get(jid) if jid else None
             journal_trade = (row or {}).get("trade") or {}
+            journal_order_id = str(journal_trade.get("order_id") or "")
+            broker_order_id_present = bool(order_id)
+            journal_order_id_present = bool(journal_order_id) if row is not None else None
+            order_id_match = (order_id == journal_order_id) if broker_order_id_present and journal_order_id_present else None
             if not jid:
                 link_status = "missing_journal_id"
             elif row is None:
@@ -115,6 +119,9 @@ def build_executed_evidence(batches, journal_rows):
                 "regime": str(raw.get("regime") or (row or {}).get("regime") or ""),
                 "hour": hour, "expiry": expiry, "state": state, "result": actual,
                 "stake": stake, "profit": profit, "ts": ts, "signal_ts": signal_ts,
+                "broker_order_id_present": broker_order_id_present,
+                "journal_order_id_present": journal_order_id_present,
+                "order_id_match": order_id_match,
                 "conditions": (row or {}).get("conditions") or {},
                 "link_status": link_status, "journal_result": recorded,
                 "journal_result_mismatch": journal_mismatch,
