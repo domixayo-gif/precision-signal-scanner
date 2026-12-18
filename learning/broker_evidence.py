@@ -68,6 +68,8 @@ def build_executed_evidence(batches, journal_rows):
             journal_trade = (row or {}).get("trade") or {}
             if row and journal_trade.get("order_id") and order_id and str(journal_trade["order_id"]) != order_id:
                 link_status = "order_id_mismatch"
+                row = None  # never attach another order's market context to this broker result
+                journal_trade = {}
             actual = SETTLED_STATES[state]
             recorded = JOURNAL_STATES.get(str(journal_trade.get("outcome") or "").upper())
             journal_mismatch = bool(recorded and recorded != actual)
