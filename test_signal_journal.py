@@ -67,6 +67,13 @@ class SignalJournalDurabilityTests(unittest.TestCase):
         self.assertIsNotNone(forced)
         self.assertEqual(len(journal.pending), 2)
 
+    def test_snapshot_is_detached_from_mutable_pending_rows(self):
+        journal = SignalJournal(os.path.join(tempfile.mkdtemp(), "journal.json"), expiries=(2,), max_per_hour=0)
+        jid = self.record(journal)
+        snapshot = journal.snapshot()
+        journal.pending[jid]["trade"] = {"order_id": "changed-after-snapshot"}
+        self.assertIsNone(snapshot["pending"][0]["trade"])
+
     def test_recording_a_signal_marks_journal_dirty_immediately(self):
         journal = SignalJournal(os.path.join(tempfile.mkdtemp(), "journal.json"), expiries=(2,), max_per_hour=0)
         self.assertFalse(journal.dirty)
