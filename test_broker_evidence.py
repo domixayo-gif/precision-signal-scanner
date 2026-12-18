@@ -90,6 +90,21 @@ class BrokerEvidenceTests(unittest.TestCase):
         self.assertIsNone(summary["profit_factor"])
         self.assertIsNone(summary["max_drawdown"])
 
+    def test_conflicting_duplicate_order_is_quarantined_with_both_records(self):
+        original = self.batches[0]["trades"][0]
+        duplicate = dict(original, profit=-1.0, state="lost")
+        batches = [
+            {"batch": 1, "status": "closed", "trades": [original]},
+            {"batch": 2, "status": "closed", "trades": [duplicate]},
+        ]
+        result = build_executed_evidence(batches, self.rows)
+        self.assertEqual(len(result["trades"]), 1)
+        self.assertEqual(len(result["duplicate_orders"]), 1)
+        conflict = result["duplicate_orders"][0]
+        self.assertTrue(conflict["conflict"])
+        self.assertEqual(conflict["first_record"]["profit"], original["profit"])
+        self.assertEqual(conflict["duplicate_record"]["profit"], -1.0)
+
     def test_actual_summary_uses_recorded_broker_net_not_assumed_payout(self):
         summary = summarize_actual(build_executed_evidence(self.batches, self.rows)["trades"])
         self.assertEqual(summary["net"], 0.58)
