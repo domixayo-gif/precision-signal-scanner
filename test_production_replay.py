@@ -64,7 +64,7 @@ class ProductionReplayTests(unittest.TestCase):
 
     def test_invalid_asset_is_excluded_and_reported(self):
         rows = candles()
-        rows[2]["from"] += 60
+        rows[2]["from"] = rows[1]["from"]
         data = SimpleNamespace(candles={"BROKEN": rows})
         with mock.patch.object(production_replay.backtest, "replay") as replay:
             result = production_replay.replay_production(data)
