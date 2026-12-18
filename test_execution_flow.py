@@ -179,6 +179,36 @@ class ExecutionFlowTests(unittest.TestCase):
         self.assertEqual(client.calls, [])
         self.assertEqual(scanner.BATCH.summary()["accepted"], 0)
 
+    def test_pre_order_journal_write_uses_compare_and_swap(self):
+        store = mock.Mock()
+        store.load_with_version.return_value = (None, None)
+        sig = signal("EURUSD")
+        with mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \
+             mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), \
+             mock.patch.object(scanner, "JOURNAL_REMOTE_READY", True), \
+             mock.patch.object(scanner, "JOURNAL_REMOTE_LOAD_ERROR", ""), \
+             mock.patch.object(scanner, "_remote_store", lambda path: store):
+            self.assertTrue(scanner.persist_signal_before_order(sig))
+        store.save.assert_called_once()
+        self.assertIn("expected_sha", store.save.call_args.kwargs)
+        self.assertIsNone(store.save.call_args.kwargs["expected_sha"])
+
+    def test_pre_order_journal_version_conflict_blocks_broker_order(self):
+        store = mock.Mock()
+        store.load_with_version.return_value = (None, None)
+        store.save.side_effect = RuntimeError("shared state file changed since it was read")
+        sig = signal("EURUSD")
+        client = FakeClient()
+        scanner.IQ = client
+        with mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \
+             mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), \
+             mock.patch.object(scanner, "JOURNAL_REMOTE_READY", True), \
+             mock.patch.object(scanner, "JOURNAL_REMOTE_LOAD_ERROR", ""), \
+             mock.patch.object(scanner, "_remote_store", lambda path: store):
+            self.assertFalse(scanner.persist_signal_before_order(sig))
+            self.assertFalse(scanner.execute_signal(sig))
+        self.assertEqual(client.calls, [])
+
     def test_failed_journal_persistence_refuses_order(self):
         client = FakeClient(); scanner.IQ = client
         with mock.patch.object(scanner, "persist_signal_before_order", lambda sig: False):
