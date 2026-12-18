@@ -63,6 +63,20 @@ def render(r, ledger):
                 for expiry, summary in expiries.items():
                     L.append(f"- {market}, {expiry}m: {_sum_line(summary)}")
             L.append("")
+        fair = pr.get("fair_comparison", {})
+        if fair.get("markets"):
+            L += ["## Fair production-strategy comparison (common instruments and dates)", "",
+                  f"- Method: {fair.get('method')}. Final holdout p-values use {fair.get('multiple_testing_correction')} across {fair.get('tests_adjusted_for')} strategy/expiry tests per market class.",
+                  "- Boundary-crossing trades are purged; train, validation and final holdout results are reported separately. No strategy is promoted from this comparison.", ""]
+            for market, block in fair["markets"].items():
+                window = block["common_window"]
+                L.append(f"### {market}: common window {time.strftime('%Y-%m-%d', time.gmtime(window['start_ts']))} to {time.strftime('%Y-%m-%d', time.gmtime(window['end_ts']))}; assets: {', '.join(window['assets'])}")
+                for strategy, strategy_data in block["strategies"].items():
+                    L.append(f"**Strategy {strategy}** ({strategy_data['signals_in_common_window']} signals)")
+                    for expiry, split in strategy_data["expiries"].items():
+                        hold = split["holdout_luck"]
+                        L.append(f"- {expiry}m — train: {_sum_line(split['train'])}; validation: {_sum_line(split['validation'])}; holdout: {_sum_line(split['holdout'])}; adjusted holdout p={hold['p_value_adjusted']} (n={hold['n']}); purged={split['purged_boundary_or_range']}.")
+                L.append("")
         if pr["rejected_assets"]:
             L += ["Rejected market data:", ""] + [f"- {asset}: {reason}" for asset, reason in pr["rejected_assets"].items()] + [""]
     if "live_E" in r:
