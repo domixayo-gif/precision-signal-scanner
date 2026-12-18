@@ -42,7 +42,7 @@ Streaks: `stats.luck_assessment` gives the exact binomial p-value against the br
 ## Safety model
 
 * `safety.validate_params` is a strict whitelist with ranges: signal logic only. `stake`, `martingale`, limits, caps, account or order parameters are rejected by name.
-* `safety.verify_scanner_invariants` checks the real source (`$1` stake, `$10` daily loss limit, `50` trade cap, `$10` profit stop, stake never multiplied); a drifted value aborts the cycle and logs `safety_block`.
+* `safety.verify_scanner_invariants` checks the real source: fixed `$1` stake, `-$20` batch loss limit, `+$30` batch target, `100` accepted trades per batch, PRACTICE-only execution and no stake multiplication. Daily P/L is informational, not a trading stop.
 * `SessionSimulator` applies the same stops to every simulated session. No martingale anywhere.
 * The package imports no broker client and no network library. A test enforces this.
 * Real-money mode is never touched or enabled.
@@ -51,7 +51,7 @@ Streaks: `stats.luck_assessment` gives the exact binomial p-value against the br
 
 Drop `[{"param": "lookback", "value": 20, "rationale": "..."}]` into `learning_state/proposals.json`. Proposals are validated by the same whitelist, forced into the one-variable form and judged by the same gates as built-in hypotheses. An LLM can be a better *source* of ideas; it cannot be the judge.
 
-## Limits (read these)
+## Broker evidence and current limits\n\nThe per-batch review reads settled order outcomes and realised net P/L from closed batch archives. The batch record is authoritative. It joins journal context by journal ID and reports missing links, order-ID mismatches, journal-result mismatches, and disagreement between the broker result and the shadow outcome at the traded expiry. Missing journal context never deletes a broker-confirmed trade.\n\nImportant: candidate generation and its historical/out-of-sample comparison still use shadow candle outcomes. Broker-confirmed trades are currently used for executed-performance reporting and loss-concentration clues; a separate broker-confirmed forward-promotion gate is a remaining redesign step. A shadow result is not proof of an executed trade result.\n\n## Limits (read these)
 
 * Backtest evidence is only as good as the candles. OTC prices are broker-synthetic; the 83% payout is an assumption. Candle download is untested against the live broker (same caveat as `fetch_history.py`).
 * The OOS window is reused across cycles, which is why the alpha shrinks with each experiment, and why the forward test on new data is the real arbiter.
