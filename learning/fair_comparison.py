@@ -71,9 +71,9 @@ def _split_one(signals, expiry, start_ts, end_ts):
 def compare_strategies(all_signals, asset_metadata, payout=DEFAULT_PAYOUT):
     """Compare B/M/E/F on common assets/dates with train/validation/final holdout splits."""
     windows = common_windows(asset_metadata)
-    test_count = len(STRATEGIES) * len(TRADEABLE_EXPIRIES)
+    test_count = len(STRATEGIES) * len(TRADEABLE_EXPIRIES) * max(1, len(windows))
     result = {"method": "common assets and overlapping dates; chronological 60/20/20; expiry-boundary purge",
-              "multiple_testing_correction": "Bonferroni-adjusted exact binomial p-value on final holdout",
+              "multiple_testing_correction": "Bonferroni-adjusted exact binomial p-value on final holdout across every strategy/expiry/market-class comparison",
               "tests_adjusted_for": test_count, "markets": {}}
     for market, window in windows.items():
         assets = set(window["assets"])
