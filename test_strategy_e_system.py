@@ -340,7 +340,7 @@ class JournalPreOrderPersistenceTests(unittest.TestCase):
         class BrokenStore:
             def load(self): raise RuntimeError("remote read failed")
         with mock.patch.object(scanner, "JOURNAL", journal), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \\
-             mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), mock.patch.object(scanner, "_remote_store", lambda path: BrokenStore()):
+             mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), mock.patch.object(scanner, "JOURNAL_REMOTE_READY", True), mock.patch.object(scanner, "JOURNAL_REMOTE_LOAD_ERROR", ""), mock.patch.object(scanner, "_remote_store", lambda path: BrokenStore()):
             self.assertFalse(scanner.load_remote_journal())
             self.assertFalse(scanner.persist_signal_before_order(sig))
             self.assertTrue(scanner.JOURNAL_REMOTE_LOAD_ERROR)
