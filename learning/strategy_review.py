@@ -30,6 +30,7 @@ from learning.criteria import Criteria
 from learning.ledger import Ledger
 from learning.safety import INVARIANTS, verify_scanner_invariants
 from trade_stats import breakeven_win_rate, summarize
+from learning.broker_evidence import build_executed_evidence, summarize_actual
 
 SIGNAL_ONLY = ()               # no strategy is signal-only any more; kept so a future one can be refused again
 DEFAULT_EXPIRY = {"B": 2, "M": 1, "E": 2, "F": 2}
@@ -143,20 +144,27 @@ def _group(obs_list, key):
 
 
 def loss_concentrations(trades, payout):
-    """Where the executed trades lost, ranked by dollars lost. Flags only what is statistically clear."""
+    """Where broker-confirmed trades lost, ranked by their recorded net P/L."""
     be = breakeven_win_rate(payout)
     out = []
     for dim in ("hour", "asset", "regime", "direction"):
         groups = defaultdict(list)
         for t in trades:
             if t.get(dim) not in (None, ""):
-                groups[t[dim]].append(t["result"])
-        for value, results in groups.items():
-            s = summarize(results, payout)
-            if s["n"] >= 3 and s["wins"] / max(1, s["wins"] + s["losses"]) < be:
-                out.append({"dimension": dim, "value": value, "n": s["n"], "wins": s["wins"], "losses": s["losses"],
-                            "net_stakes": round(s["wins"] * payout - s["losses"], 2),
-                            "statistically_clear": s["n"] >= MIN_GROUP and s["wilson_high"] < be})
+                groups[t[dim]].append(t)
+        for value, group in groups.items():
+            wins = sum(t["result"] == "win" for t in group)
+            losses = sum(t["result"] == "loss" for t in group)
+            decided = wins + losses
+            if decided == 0:
+                continue
+            exact = [float(t["profit"]) for t in group if t.get("profit") is not None]
+            net = sum(exact) if len(exact) == len(group) else wins * payout - losses
+            _, upper = stats.wilson_interval(wins, decided)
+            if len(group) >= 3 and wins / decided < be and net < 0:
+                out.append({"dimension": dim, "value": value, "n": len(group), "wins": wins, "losses": losses,
+                            "net_stakes": round(net, 2),
+                            "statistically_clear": len(group) >= MIN_GROUP and upper < be})
     return sorted(out, key=lambda r: r["net_stakes"])[:8]
 
 
@@ -324,11 +332,15 @@ def write_overlay(state_dir, strategy, state, ledger):
 # ---------------------------------------------------------------- the review
 def review_strategy(ledger, state_dir, batches, rows, strategy, batch_number, criteria, now, resamples=1500):
     result = {"strategy": strategy, "batch": batch_number, "verdict": "no_change", "hypotheses": [], "limitations": list(LIMITATIONS)}
-    trades = executed_trades(batches, strategy)
+    evidence = build_executed_evidence(batches, rows)
+    trades = [t for t in evidence["trades"] if t["strategy"] == strategy]
     expiries = [t["expiry"] for t in trades if t.get("expiry")]
     expiry = max(set(expiries), key=expiries.count) if expiries else DEFAULT_EXPIRY.get(strategy, 2)
     result["expiry_minutes"] = expiry
-    result["executed"] = summarize([t["result"] for t in trades], criteria.payout)
+    result["executed"] = summarize_actual(trades)
+    result["broker_evidence"] = evidence["by_strategy"].get(strategy, {})
+    result["duplicate_broker_orders"] = evidence["duplicate_orders"]
+    result["candidate_test_basis"] = "shadow candle outcomes; broker-confirmed results are reported separately and remain authoritative for executed-trade performance"
     result["loss_concentrations"] = loss_concentrations(trades, criteria.payout)
     batch_trades = [t for t in trades if t.get("batch") == batch_number]
     profit = round(sum(float(t["profit"]) for t in batch_trades if t.get("profit") is not None), 2)
