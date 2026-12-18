@@ -56,8 +56,9 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 ### Phase 4 — fair strategy research and competition
 - [x] Compare strategies on the same instruments, overlapping dates, market types, and market regimes.
 - [x] Keep chronological training, validation, and final holdout periods separate; purge trades crossing split boundaries.
-- [ ] Extend multiple-testing correction to every attempted parameter variant across research cycles (production replay comparison now corrects across 16 tests with one market class or 32 with both REGULAR and OTC).
+- [ ] Extend multiple-testing correction to every attempted parameter variant across research cycles (production replay comparison now corrects across 48 tests with one market class or 96 with both REGULAR and OTC, including six payout scenarios).
 - [x] Report win rate, expectancy, profit factor, drawdown, trade count, active/no-trade day coverage, confidence intervals, and adjusted holdout p-values.
+- [x] Stress-test historical holdout results across 70%, 75%, 80%, 83%, 85%, and 90% payout assumptions; these remain assumptions until observed broker payout history is captured.
 - [x] Include no-trade days, rejected signal reasons, missing-data skips, and boundary-purged observations.
 - [x] Do not rank or promote strategies from this comparison; small samples remain visibly unproven.
 - [ ] Keep strategy versions immutable and reproducible.
