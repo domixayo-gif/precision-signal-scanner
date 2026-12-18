@@ -54,12 +54,12 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 - [x] Reject source assets with lookahead-unsafe, missing 1-minute bars, duplicate timestamps, or invalid OHLC data before production replay.\n- [ ] Verify replay entry-price approximation and broker expiry settlement against timestamped broker fills before using replay as promotion evidence.
 
 ### Phase 4 — fair strategy research and competition
-- [ ] Compare strategies on the same instruments, dates, and market regimes.
-- [ ] Keep training, validation, and final holdout periods separate.
-- [ ] Include all attempted variants in multiple-testing correction.
-- [ ] Report win rate, exact net expectancy, profit factor, drawdown, trade count, coverage, and uncertainty.
-- [ ] Include no-trade periods and rejected signals so results cannot be improved by hiding bad opportunities.
-- [ ] Do not rank strategies on a small or selectively chosen sample.
+- [x] Compare strategies on the same instruments, overlapping dates, market types, and market regimes.
+- [x] Keep chronological training, validation, and final holdout periods separate; purge trades crossing split boundaries.
+- [ ] Extend multiple-testing correction to every attempted parameter variant across research cycles (current correction covers 16 production strategy/expiry comparisons per market class).
+- [x] Report win rate, expectancy, profit factor, drawdown, trade count, active/no-trade day coverage, confidence intervals, and adjusted holdout p-values.
+- [x] Include no-trade days, rejected signal reasons, missing-data skips, and boundary-purged observations.
+- [x] Do not rank or promote strategies from this comparison; small samples remain visibly unproven.
 - [ ] Keep strategy versions immutable and reproducible.
 
 ### Phase 5 — evidence gates and learning

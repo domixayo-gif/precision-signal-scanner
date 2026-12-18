@@ -12,6 +12,7 @@ from collections import defaultdict
 
 import backtest
 from expiry_policy import TRADEABLE_EXPIRIES
+from learning.fair_comparison import compare_strategies
 from trade_stats import DEFAULT_PAYOUT, summarize
 
 STRATEGIES = ("B", "M", "E", "F")
@@ -79,11 +80,15 @@ def replay_production(data, payout=DEFAULT_PAYOUT):
             rejected[asset] = check.get("reason", "invalid source data")
 
     all_signals = {strategy: [] for strategy in STRATEGIES}
+    diagnostics = {strategy: {} for strategy in STRATEGIES}
     for strategy in STRATEGIES:
         for asset, candles in sorted(data.candles.items()):
             if asset not in valid:
                 continue
-            all_signals[strategy].extend(backtest.replay(strategy, asset, candles, expiries=TRADEABLE_EXPIRIES))
+            detail = {}
+            all_signals[strategy].extend(backtest.replay(strategy, asset, candles, expiries=TRADEABLE_EXPIRIES,
+                                                          diagnostics=detail))
+            diagnostics[strategy][asset] = detail
 
     report = {
         "schema": 1,
@@ -93,8 +98,10 @@ def replay_production(data, payout=DEFAULT_PAYOUT):
         "exposure_model": "one open trade per asset and at most three open trades per strategy/expiry",
         "valid_assets": valid,
         "rejected_assets": rejected,
+        "diagnostics": diagnostics,
         "strategies": {},
     }
+    report["fair_comparison"] = compare_strategies(all_signals, valid, payout)
     for strategy, signals in all_signals.items():
         observations = backtest.to_observations(signals, expiries=TRADEABLE_EXPIRIES, exposure=True)
         groups = defaultdict(list)
