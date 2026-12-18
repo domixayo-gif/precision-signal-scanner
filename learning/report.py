@@ -23,7 +23,7 @@ def render(r, ledger):
           f"- Safety invariants held: ${INVARIANTS['stake']:.2f} fixed stake, -${INVARIANTS['batch_loss_limit']:.0f} batch loss limit, +${INVARIANTS['batch_profit_target']:.0f} batch target, {INVARIANTS['batch_max_trades']}-trade cap, PRACTICE-only, no martingale, no real money.",
           f"- Memory: {r['counts']['signals']} signals, {r['counts']['outcomes']} outcomes, {r['counts']['live_trades']} live trades "
           f"({r['new_live_signals']} new live signals this cycle, {r['restored_signals']} restored from the mirror)",
-          f"- Baseline: `{r['baseline_id']}` ({r['baseline_status']})", ""]
+          f"- Research baseline: `{r['baseline_id']}` ({r['baseline_status']}); separate Z-score research family, NOT the deployed B/M/E/F scanner strategy.", ""]
     if r["changes"]:
         L += ["## What changed", ""] + [f"- {c}" for c in r["changes"]] + [""]
     else:
@@ -44,6 +44,12 @@ def render(r, ledger):
         L.append("")
     else:
         L += ["## Data", "", "No candle history found yet. Run `python fetch_history.py` (read-only) so research can start.", ""]
+    if "broker_confirmed" in r:
+        L += ["## Journal-recorded broker-confirmed PRACTICE results (separate from replay/shadow)", ""]
+        for strategy, summary in r["broker_confirmed"].items():
+            if summary["n"]:
+                L.append(f"- Strategy {strategy}: {summary['n']} settled trades; {summary['wins']} wins, {summary['losses']} losses, {summary['draws']} draws; recorded net {summary['net']}; known net values {summary['net_known']}/{summary['n']}.")
+        L.append("")
     if "production_replay" in r:
         pr = r["production_replay"]
         L += ["## Production strategy historical replay (NOT broker-confirmed)", "",
