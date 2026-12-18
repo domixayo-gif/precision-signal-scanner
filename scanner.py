@@ -911,9 +911,9 @@ def send_indicator_signal(signal, manual=False):
 
 def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_generation=None):
     global SCAN_IN_PROGRESS, ASSET_CURSOR, LAST_ASSET_COUNT, LAST_SCAN_FINISHED, LAST_SCAN_CANDIDATES
-    global LAST_SCAN_SCANNED, LAST_SCAN_TOTAL, LAST_SCAN_TIMED_OUT, LAST_SCAN_ERROR, LAST_REJECTIONS
+    global LAST_SCAN_SCANNED, LAST_SCAN_TOTAL, LAST_SCAN_TIMED_OUT, LAST_SCAN_ERROR, LAST_REJECTIONS, LAST_SCAN_DECISIONS
     settings = STRATEGY_SETTINGS[strategy]
-    results, rejected = [], {}
+    results, rejected, decisions = [], {}, []
     scanned = attempted = total = 0
     timed_out, error_text = False, ""
     start = ASSET_CURSOR
@@ -939,6 +939,7 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
             if IQ is None and not ensure_connection():
                 timed_out = True
                 rejected["connection/reconnect failed"] = rejected.get("connection/reconnect failed", 0) + 1
+                _append_scan_decision(decisions, strategy, asset, "rejected", "connection/reconnect failed")
                 break
             attempted += 1
             candles = fetch_candles(asset, timeframe=CANDLE_SECONDS, count=settings["lookback"])
@@ -946,6 +947,7 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
                 timed_out = True
                 timeouts += 1
                 rejected["candle timeout"] = rejected.get("candle timeout", 0) + 1
+                _append_scan_decision(decisions, strategy, asset, "rejected", "candle timeout")
                 if timeouts >= 2 or not ensure_connection():
                     break
                 continue
@@ -984,6 +986,7 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
                     )
             if signal is None:
                 rejected[reason or "no valid setup"] = rejected.get(reason or "no valid setup", 0) + 1
+                _append_scan_decision(decisions, strategy, asset, "rejected", reason or "no valid setup")
             else:
                 signal.update({
                     "strategy": strategy, "generation": generation,
@@ -997,8 +1000,10 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
                              strategy, asset, str(signal.get("direction", "")).upper(), age)
                 if age > MAX_SIGNAL_AGE_SECONDS or age < -5:
                     rejected["signal candle is stale"] = rejected.get("signal candle is stale", 0) + 1
+                    _append_scan_decision(decisions, strategy, asset, "rejected", "signal candle is stale", signal)
                 elif not annotate_signal(signal, strategy, closed, closed_trend, candles, "1m" if strategy == "M" else "1m+5m", require_journal=(AUTO_MODE and not manual)):
                     rejected["evidence: regime below break-even"] = rejected.get("evidence: regime below break-even", 0) + 1
+                    _append_scan_decision(decisions, strategy, asset, "rejected", signal.get("expiry_reason") or "evidence: regime below break-even", signal)
                 elif manual:
                     if MANUAL_SIGNAL_SENT_BY_ASSET.get(signal_key) != str(stamp):
                         results.append(signal)
@@ -1031,6 +1036,7 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
         LAST_SCAN_SCANNED, LAST_SCAN_TOTAL = scanned, total
         LAST_SCAN_TIMED_OUT, LAST_SCAN_ERROR = timed_out, error_text
         LAST_REJECTIONS = dict(sorted(rejected.items(), key=lambda item: item[1], reverse=True)[:8])
+        LAST_SCAN_DECISIONS = decisions[-MAX_SCAN_DECISIONS:]
         if strategy == "E":
             try:
                 EMA_TRADE_HISTORY.record_scan_summary(
