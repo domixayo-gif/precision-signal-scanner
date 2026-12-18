@@ -159,6 +159,19 @@ class ExecutionFlowTests(unittest.TestCase):
         self.assertEqual(scanner.ORDER_ACCEPTED, 1)
         self.assertEqual(scanner.SESSION_LEDGER.accepted, 1)
 
+    def test_closed_batch_archive_is_immutable_and_idempotent(self):
+        record = {"batch": 7, "status": "closed", "trades": [{"order_id": "o1", "profit": 0.75}]}
+        store = mock.Mock()
+        store.load_with_version.side_effect = [(None, None), (record, "sha-v1")]
+        with tempfile.TemporaryDirectory() as temp, \
+             mock.patch.dict(os.environ, {"STATE_DIR": temp}), \
+             mock.patch.object(scanner, "_remote_store", lambda path: store):
+            self.assertIsNone(scanner._archive_batch(7, record))
+            self.assertTrue(scanner._archive_batch(7, record))
+            with self.assertRaisesRegex(RuntimeError, "different content"):
+                scanner._archive_batch(7, {**record, "net": 99})
+        store.save.assert_called_once_with(record, expected_sha=None)
+
     def test_scan_decision_telemetry_records_asset_status_and_reason_in_status(self):
         decisions = []
         scanner._append_scan_decision(decisions, "E", "EURUSD", "rejected", "EMA trend conflict",
