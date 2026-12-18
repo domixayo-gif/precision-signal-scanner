@@ -39,8 +39,9 @@ def write_journal(path, rows):
 
 
 def batch_record(number, strategy="M", losses=20, stop="loss_limit", hour=14):
-    trades = [{"key": f"k{i}", "order_id": f"o{i}", "state": "lost", "stake": 1.0, "profit": -1.0, "strategy": strategy,
-               "asset": ASSETS[i % 4], "direction": "call", "expiry": 1, "regime": "trend", "hour": hour} for i in range(losses)]
+    expiry = {"B": 2, "M": 1, "E": 2, "F": 2}.get(strategy, 2)
+    trades = [{"key": f"k{number}-{i}", "order_id": f"o{number}-{i}", "state": "lost", "stake": 1.0, "profit": -1.0, "strategy": strategy,
+               "asset": ASSETS[i % 4], "direction": "call", "expiry": expiry, "regime": "trend", "hour": hour} for i in range(losses)]
     return {"batch": number, "status": "closed", "stop_reason": stop, "net": -float(losses), "trades": trades}
 
 
@@ -63,6 +64,41 @@ class Env(unittest.TestCase):
     def review_file(self, n):
         with open(os.path.join(self.state, "batch_reviews", f"batch-{n:04d}.json")) as handle:
             return json.load(handle)
+
+    def add_forward_batches(self, rows, strategy, start_ts, start_batch=2, expiry=None):
+        expiry = expiry or {"B": 2, "M": 1, "E": 2, "F": 2}.get(strategy, 2)
+        selected, seen_hours = [], set()
+        for row in sorted(rows, key=lambda item: item["ts"]):
+            if int(row["ts"]) < int(start_ts) or row.get("strategy") != strategy:
+                continue
+            hour_key = (time.strftime("%Y-%m-%d", time.gmtime(row["ts"])), time.gmtime(row["ts"]).tm_hour)
+            if hour_key[1] != 14 and hour_key in seen_hours:
+                continue
+            seen_hours.add(hour_key)
+            outcome = (row.get("shadow") or {}).get(str(expiry))
+            if outcome not in ("win", "loss", "draw"):
+                continue
+            selected.append((row, outcome))
+        batches = []
+        for offset in range(0, len(selected), 96):
+            batch_number = start_batch + len(batches)
+            trades = []
+            for index, (row, outcome) in enumerate(selected[offset:offset + 96]):
+                order_id = f"fw-{strategy}-{batch_number}-{index}"
+                profit = 0.83 if outcome == "win" else -1.0 if outcome == "loss" else 0.0
+                row["trade"] = {"order_id": order_id, "expiry": expiry, "stake": 1.0,
+                                "outcome": outcome.upper(), "net": profit}
+                trades.append({"key": order_id, "order_id": order_id, "journal_id": row["id"],
+                               "state": {"win": "won", "loss": "lost", "draw": "draw"}[outcome],
+                               "stake": 1.0, "profit": profit, "strategy": strategy, "asset": row["asset"],
+                               "direction": row["direction"], "expiry": expiry, "regime": row["regime"],
+                               "hour": time.gmtime(row["ts"]).tm_hour})
+            if trades:
+                record = {"batch": batch_number, "status": "closed", "stop_reason": "profit_target",
+                          "net": round(sum(t["profit"] for t in trades), 2), "trades": trades}
+                self.put_batch(record)
+                batches.append(record)
+        return batches
 
 
 class ReviewTests(Env):
