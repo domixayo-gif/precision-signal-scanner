@@ -26,7 +26,7 @@ import time
 from collections import defaultdict
 
 import strategy_overlay
-from learning import experiments, stats
+from learning import experiments, stats, eligibility
 from learning.criteria import Criteria
 from learning.ledger import Ledger
 from learning.safety import INVARIANTS, verify_scanner_invariants
@@ -607,7 +607,7 @@ def _next_action(version, reviews, monitored, forward):
     return "Study the next closed batch; the strategy stays on its current version."
 
 
-def write_cycle_report(state_dir, ledger, reviewed, forward, monitored, now):
+def write_cycle_report(state_dir, ledger, reviewed, forward, monitored, now, eligibility_report=None):
     """Plain-language report of one learning cycle (also kept permanently under reports/). Only real results are shown."""
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
     lines = [f"# Strategy learning cycle {stamp} UTC", ""]
@@ -654,6 +654,24 @@ def write_cycle_report(state_dir, ledger, reviewed, forward, monitored, now):
         if len(history) > 1:
             lines.append("- Version history: " + " → ".join(h["version"] for h in history))
         lines.append(f"- **Next learning action:** {_next_action(version, [rv for _, rv in mine], [m for m in monitored if m['strategy'] == strategy], [f for f in forward if f.get('strategy') == strategy])}")
+        lines.append("")
+    if eligibility_report:
+        active = eligibility_report.get("active_strategy") or "unknown"
+        lines += ["## Strategy eligibility (broker-confirmed results only)", "",
+                  f"- Current selected strategy: {active}. This report does not change it.",
+                  "- No-trade baseline expectancy: $0.00 per trade. Eligibility is advisory; switching still requires explicit owner approval.", ""]
+        for strategy, item in eligibility_report["strategies"].items():
+            summary = item["summary"]
+            lines.append(f"- **{strategy}: {item['status']}** — {summary['n']} settled trades; net {summary['net']}; expectancy {summary['expectancy']}; PF {summary['profit_factor']}; max drawdown {summary['max_drawdown']}; active trade days {item['stability']['active_trade_days']}; journal-link coverage {item['data_quality']['link_coverage']:.1%}.")
+            baseline = item.get("no_trade_baseline") or {}
+            lines.append(f"  - Versus no-trade ($0 expectancy): delta {baseline.get('delta_expectancy')}, 95% CI {baseline.get('ci95')}, p={baseline.get('p_value')}.")
+            comparison = item.get("incumbent_comparison") or {}
+            if comparison.get("status") == "comparable":
+                lines.append(f"  - Versus incumbent {active} on {comparison['common_days']} common days: delta {comparison['delta_expectancy']}, 95% CI {comparison['ci95']}, p={comparison['p_value']}.")
+            elif comparison.get("status") == "insufficient_common_days":
+                lines.append(f"  - Versus incumbent {active}: only {comparison['common_days']} common days; comparison is not conclusive.")
+            for reason in item["reasons"]:
+                lines.append(f"  - {reason}")
         lines.append("")
     lines += ["Learning can only BLOCK signals. It cannot change the $1 stake, $20 loss limit, $30 profit target, 100-trade cap, PRACTICE-only rule, expiry or entry conditions.",
               f"Ledger head: {ledger.head()}"]
