@@ -25,10 +25,18 @@ class ProductionReplayTests(unittest.TestCase):
         rows[2]["from"] = rows[1]["from"]
         self.assertIn("duplicate", production_replay.validate_candles(rows)["reason"])
 
-    def test_rejects_missing_one_minute_bars(self):
+    def test_records_missing_minutes_without_rejecting_other_complete_sessions(self):
         rows = candles()
         rows[2]["from"] += 60
-        self.assertIn("missing 1-minute", production_replay.validate_candles(rows)["reason"])
+        result = production_replay.validate_candles(rows)
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["gap_count"], 1)
+        self.assertEqual(result["gaps"][0]["missing_minutes"], 1)
+
+    def test_rejects_unordered_source_rows(self):
+        rows = candles()
+        rows[2], rows[1] = rows[1], rows[2]
+        self.assertIn("strictly increasing", production_replay.validate_candles(rows)["reason"])
 
     def test_rejects_invalid_ohlc_ranges(self):
         rows = candles()
