@@ -39,6 +39,25 @@ Do not merge a stacked PR before its base PR. Re-check the head SHA and CI on ea
 - Do not fetch candle history using a second IQ Option login while the scanner is running; use an offline export or a separately authorised research session.
 - Do not promote any strategy or filter until its historical and broker-forward gates pass.
 
+## Deployment checklist and rollback plan
+
+### Deployment checklist (owner-operated only)
+1. Review the exact PR head SHAs and require green scanner + validation checks for every phase in merge order.
+2. Merge one phase at a time; wait for its workflow checks before merging the next dependent phase.
+3. Before any scanner workflow restart, confirm the broker session is PRACTICE and verify the current strategy, AUTO preference, $1 stake, -$20 / +$30 batch stops, 100-trade cap, and open/unknown orders from a fresh heartbeat.
+4. Confirm journal restore and active-batch reconciliation succeeded; if either is unavailable, leave AUTO off.
+5. Run the no-order validation first. Then, only with explicit owner approval, run controlled PRACTICE validation and verify each accepted order and settled result against broker history.
+6. Confirm one scanner workflow is active, the supervisor is managing the child process, the watchdog is healthy, and the owner can issue STOP AUTO or cancel the workflow.
+7. Do not enable REAL mode, increase stake, change batch limits, or promote a strategy as part of this release.
+
+### Rollback plan
+1. If order state, journal links, batch P/L, account mode, or learning status disagrees with broker evidence, immediately issue Telegram `STOP AUTO`. If Telegram is unavailable, cancel the active scanner workflow from GitHub Actions; do not start a replacement until the old run is confirmed stopped.
+2. Do not retry an order with unknown broker acceptance. Keep its reservation and reconcile it against broker order history; unresolved results remain unverified.
+3. Preserve the `bot-state` branch, batch archives, journal shards, learning reports, and workflow logs. Never reset or delete persistent state to make a restart appear healthy.
+4. Revert runtime PRs in reverse dependency order (#48, #47, #46, #45, #43, #42, #41, #40, then #39 only if required). Revert the exact merge commits; do not force-push or rewrite the persistent state branch.
+5. Run the scanner compile and no-order tests on the rollback commit. Confirm PRACTICE mode and fresh batch/journal reconciliation before allowing any new order.
+6. Keep AUTO off until the owner has reviewed the incident and explicitly approves resuming PRACTICE operation.
+
 ## Evidence required before strategy eligibility
 
 - Broker-confirmed settled results with unique order IDs and verified journal links.
