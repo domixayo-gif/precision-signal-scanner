@@ -283,7 +283,7 @@ def _forward_trade_rows(batches, rows, strategy, expiry, since_ts):
     return all_rows, invalid_links, evidence["duplicate_orders"]
 
 
-def forward_check_actual(base_trades, candidate_trades, criteria, invalid_links=0, duplicate_orders=0, resamples=1500):
+def forward_check_actual(base_trades, candidate_trades, criteria, invalid_links=0, duplicate_orders=0, resamples=1500, alpha=0.05):
     """Promotion gate using only exact settled broker net P/L from linked closed-batch trades."""
     base = summarize_actual(base_trades)
     candidate = summarize_actual(candidate_trades)
@@ -309,16 +309,16 @@ def forward_check_actual(base_trades, candidate_trades, criteria, invalid_links=
     reasons = []
     if candidate["expectancy"] is None or candidate["expectancy"] <= 0:
         reasons.append("candidate's exact broker net expectancy is not positive")
-    if delta < experiments.MARGIN or lo <= 0 or p_value >= 0.05:
-        reasons.append(f"candidate's broker-net improvement is not statistically clear (delta {delta:+.3f}, CI [{lo:+.3f},{hi:+.3f}], p={p_value:.4f})")
+    if delta < experiments.MARGIN or lo <= 0 or p_value >= alpha:
+        reasons.append(f"candidate's broker-net improvement is not statistically clear (delta {delta:+.3f}, CI [{lo:+.3f},{hi:+.3f}], p={p_value:.4f}, adjusted alpha={alpha:.5f})")
     if retention < MIN_TOTAL_RETENTION:
         reasons.append(f"candidate retains only {retention:.1%} of broker trades")
-    if blocked_summary["n"] < MIN_REMOVED or blocked_summary["expectancy"] is None or blocked_summary["expectancy"] >= 0 or blocked_lo <= 0 or blocked_p >= 0.05:
-        reasons.append(f"blocked broker trades are not proven loss-making (n={blocked_summary['n']}, expectancy={blocked_summary['expectancy']}, p={blocked_p:.4f})")
+    if blocked_summary["n"] < MIN_REMOVED or blocked_summary["expectancy"] is None or blocked_summary["expectancy"] >= 0 or blocked_lo <= 0 or blocked_p >= alpha:
+        reasons.append(f"blocked broker trades are not proven loss-making (n={blocked_summary['n']}, expectancy={blocked_summary['expectancy']}, p={blocked_p:.4f}, adjusted alpha={alpha:.5f})")
     info = {"delta_expectancy": round(delta, 4), "delta_ci95": [round(lo, 4), round(hi, 4)],
             "delta_p_value": round(p_value, 5), "candidate": candidate, "baseline": base,
             "blocked": blocked_summary, "blocked_ci_for_negative_net": [round(-blocked_hi, 4), round(-blocked_lo, 4)],
-            "blocked_p_value": round(blocked_p, 5), "retention": round(retention, 4), "days": days}
+            "blocked_p_value": round(blocked_p, 5), "retention": round(retention, 4), "days": days, "adjusted_alpha": alpha}
     if not reasons:
         return {"verdict": "FORWARD_VALIDATED", "reasons": [], **info}
     if base["n"] >= 4 * FORWARD_MIN_TRADES and days >= 8:
@@ -452,6 +452,8 @@ def forward_cycle(ledger, state_dir, rows, batches, criteria, now):
     for strategy in sorted(strategies):
         st = overlay_state(ledger, strategy)
         promoted_now = False
+        prior_forward_tests = sum(1 for record in ledger.records("overlay_event")
+                                  if record["payload"].get("strategy") == strategy and record["payload"].get("event") == "forward_tested")
         ordered = sorted(((cid, candidate) for cid, candidate in st["candidates"].items()
                           if candidate["status"] == "backtest_validated"),
                          key=lambda kv: kv[1]["validated_at_ts"])
@@ -470,8 +472,16 @@ def forward_cycle(ledger, state_dir, rows, batches, criteria, now):
             usable = [t for t in forward_rows if t not in invalid]
             base_trades = [t for t in usable if not blocked_by(t, candidate["base_filters"])]
             candidate_trades = [t for t in usable if not blocked_by(t, candidate["filters"])]
+            alpha = max(0.001, 0.05 / (1 + prior_forward_tests))
             fw = forward_check_actual(base_trades, candidate_trades, criteria,
-                                      invalid_links=len(invalid), duplicate_orders=len(duplicates))
+                                      invalid_links=len(invalid), duplicate_orders=len(duplicates), alpha=alpha)
+            if "delta_expectancy" in fw:
+                ledger.append("overlay_event", {"event": "forward_tested", "strategy": strategy, "candidate_id": cid,
+                                                "adjusted_alpha": alpha, "verdict": fw["verdict"],
+                                                "delta_expectancy": fw["delta_expectancy"],
+                                                "delta_p_value": fw.get("delta_p_value"),
+                                                "blocked_p_value": fw.get("blocked_p_value")})
+                prior_forward_tests += 1
             events.append({"strategy": strategy, "candidate": cid, **{
                 k: fw[k] for k in ("verdict", "reason", "reasons", "delta_expectancy", "candidate", "baseline",
                                    "blocked", "delta_ci95", "delta_p_value", "invalid_links", "duplicate_orders") if k in fw}})
@@ -532,8 +542,16 @@ def monitor_promoted(ledger, state_dir, rows, batches, criteria):
             event.update(verdict="MONITORING", reason=f"need {ROLLBACK_MIN_TRADES} linked broker-confirmed trades over {FORWARD_MIN_DAYS} days with complete net P/L; currently {summary_with['n']} trades over {days} days, {len(invalid)} invalid links, {len(duplicates)} duplicate orders")
         else:
             delta, p_value, lo, hi = stats.day_block_bootstrap_delta(_actual_daily(with_filter), _actual_daily(without), 1500, seed=37)
-            event.update(delta_expectancy=round(delta, 4), delta_ci95=[round(lo, 4), round(hi, 4)], p_value=round(p_value, 5))
-            if hi < 0 and p_value > 0.95:
+            prior_monitor_tests = sum(1 for record in ledger.records("overlay_event")
+                                      if record["payload"].get("strategy") == strategy and
+                                      record["payload"].get("candidate_id") == cid and record["payload"].get("event") == "monitor_tested")
+            alpha = max(0.001, 0.05 / (1 + prior_monitor_tests))
+            event.update(delta_expectancy=round(delta, 4), delta_ci95=[round(lo, 4), round(hi, 4)],
+                         p_value=round(p_value, 5), adjusted_alpha=alpha)
+            ledger.append("overlay_event", {"event": "monitor_tested", "strategy": strategy, "candidate_id": cid,
+                                            "adjusted_alpha": alpha, "delta_expectancy": round(delta, 4),
+                                            "delta_ci95": [round(lo, 4), round(hi, 4)], "p_value": round(p_value, 5)})
+            if hi < 0 and p_value > 1 - alpha:
                 reason = f"broker-confirmed net expectancy deteriorated ({delta:+.3f}, CI [{lo:+.3f},{hi:+.3f}])"
                 ledger.append("overlay_event", {"event": "rolled_back", "strategy": strategy, "candidate_id": cid, "why": reason})
                 ledger.append("overlay_event", {"event": "retired", "strategy": strategy, "candidate_id": cid, "why": "automatic rollback"})
