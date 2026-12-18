@@ -16,17 +16,19 @@ This document is the final hand-off checklist. A green unit-test suite is necess
 
 ## Merge order
 
-1. PR #39 — test-only alignment for the learning-gated batch progression tests. Its CI passed, but it is unmerged. Merging to main can trigger the scanner workflow.
-2. PR #40 — broker-confirmed trade evidence.
-3. PR #41 — durable signal journal and order traceability.
-4. PR #42 — production replay and evidence separation.
-5. PR #43 — fair common-window strategy comparison.
-6. PR #45 — broker-confirmed forward promotion and rollback gates. PR #44 is obsolete and closed.
-7. PR #46 — broker-confirmed strategy eligibility.
-8. PR #47 — shared-state fencing and journal write integrity.
-9. PR #48 — broker observability and freshness-labelled status.
+These PRs are stacked. Merge the top of the stack into its parent branch first, then work downward, so the final merge of PR #40 into `main` contains every phase. Merging #40 into `main` before its dependent PRs would leave later work on side branches.
 
-Do not merge a stacked PR before its base PR. Re-check the head SHA and CI on each PR immediately before merging.
+1. PR #39 — test-only alignment for learning-gated batch progression; merge to `main` first (it is independent).
+2. PR #48 — merge into the Phase 7 branch used as its base.
+3. PR #47 — after its head branch contains #48, merge into the Phase 6 branch.
+4. PR #46 — after its head branch contains #47/#48, merge into the Phase 5 branch.
+5. PR #45 — merge into the Phase 4 branch.
+6. PR #43 — merge into the Phase 3 branch.
+7. PR #42 — merge into the Phase 2 branch.
+8. PR #41 — merge into the Phase 1 branch.
+9. PR #40 — final merge into `main`; this brings the complete stack onto the default branch and may trigger the scanner workflow.
+
+After each stacked merge, refresh the next parent PR's head SHA and require green CI on that exact updated head before merging it. Use a merge commit (not squash) to preserve the stack ancestry. Never merge a child PR into `main` directly while its base is a phase branch.
 
 ## Pre-deployment checks
 
