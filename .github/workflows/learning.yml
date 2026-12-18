@@ -88,4 +88,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: learning-report
-          path: learning_state/reports/latest.md
+          path: |
+            learning_state/reports/latest.md
+            learning_state/strategy_report.md
+            learning_state/strategy_eligibility.json
+            learning_state/observability.json
