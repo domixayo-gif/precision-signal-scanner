@@ -6,6 +6,8 @@ import threading
 import uuid
 from datetime import datetime, timezone
 
+from remote_state import StateVersionConflict
+
 REMOTE_SAVE_ATTEMPTS = 3
 
 
@@ -133,11 +135,10 @@ class DailyLossTracker:
                 self.load_error = ""
                 self._save_local()
                 return True
+            except StateVersionConflict:
+                # Another writer committed after our read; re-read and merge before retrying.
+                continue
             except Exception as exc:
-                # A same-file SHA conflict means another writer committed after our read.
-                # Re-read and merge the other writer's order events before retrying.
-                if type(exc).__name__ == "StateVersionConflict":
-                    continue
                 self.load_error = f"daily P/L state could not be saved: {exc}"
                 import logging
                 logging.error("Could not save daily P/L state remotely: %s", exc)
