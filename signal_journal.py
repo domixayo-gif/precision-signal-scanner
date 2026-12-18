@@ -159,7 +159,7 @@ class SignalJournal:
                     return time.strftime("%Y-%m-%d", time.gmtime(row.get("ts", 0))) == day
                 completed = [r for r in completed if on_day(r)]
                 pending = [r for r in pending if on_day(r)]
-            return {"schema": 2, "rows": completed, "pending": pending}
+            return json.loads(json.dumps({"schema": 2, "rows": completed, "pending": pending}))
 
     def save(self):
         with self._lock:
