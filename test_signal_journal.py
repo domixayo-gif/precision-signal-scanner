@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-from signal_journal import SignalJournal
+from signal_journal import MAX_DECISIONS_PER_DAY, SignalJournal
 
 
 class SignalJournalDurabilityTests(unittest.TestCase):
@@ -63,6 +63,13 @@ class SignalJournalDurabilityTests(unittest.TestCase):
         journal.save()
         restored = SignalJournal(path, clock=lambda: 1200, expiries=(2,), max_per_hour=0)
         self.assertEqual(restored.snapshot("1970-01-01")["decisions"][0]["reason"], "EMA trend conflict")
+
+    def test_scan_decision_history_is_bounded_per_day(self):
+        journal = SignalJournal(os.path.join(tempfile.mkdtemp(), "journal.json"), expiries=(2,), max_per_hour=0)
+        for i in range(MAX_DECISIONS_PER_DAY + 1):
+            journal.record_decision({"ts": 1200 + i, "strategy": "E", "asset": f"A{i}",
+                                     "status": "rejected", "reason": "no setup", "candle_time": i})
+        self.assertEqual(len(journal.snapshot("1970-01-01")["decisions"]), MAX_DECISIONS_PER_DAY)
 
     def test_remote_decisions_merge_without_duplicate_ids(self):
         source = SignalJournal(os.path.join(tempfile.mkdtemp(), "source.json"), expiries=(2,), max_per_hour=0)
