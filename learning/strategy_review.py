@@ -492,7 +492,7 @@ def forward_cycle(ledger, state_dir, rows, batches, criteria, now):
             usable = [t for t in forward_rows if t not in invalid]
             base_trades = [t for t in usable if not blocked_by(t, candidate["base_filters"])]
             candidate_trades = [t for t in usable if not blocked_by(t, candidate["filters"])]
-            alpha = max(0.001, 0.05 / (1 + prior_forward_tests))
+            alpha = max(0.000001, 0.05 / (1 + prior_forward_tests))
             fw = forward_check_actual(base_trades, candidate_trades, criteria,
                                       invalid_links=len(invalid), duplicate_orders=len(duplicates), alpha=alpha)
             if "delta_expectancy" in fw:
@@ -574,7 +574,7 @@ def monitor_promoted(ledger, state_dir, rows, batches, criteria):
             prior_monitor_tests = sum(1 for record in ledger.records("overlay_event")
                                       if record["payload"].get("strategy") == strategy and
                                       record["payload"].get("candidate_id") == cid and record["payload"].get("event") == "monitor_tested")
-            alpha = max(0.001, 0.05 / (1 + prior_monitor_tests))
+            alpha = max(0.000001, 0.05 / (1 + prior_monitor_tests))
             event.update(delta_expectancy=round(delta, 4), delta_ci95=[round(lo, 4), round(hi, 4)],
                          p_value=round(p_value, 5), adjusted_alpha=alpha)
             ledger.append("overlay_event", {"event": "monitor_tested", "strategy": strategy, "candidate_id": cid,
