@@ -81,7 +81,7 @@ def render(r, ledger):
                         for split_name, regimes in split["by_regime"].items():
                             for regime, summary in regimes.items():
                                 L.append(f"  - {split_name} regime={regime}: {_sum_line(summary)}")
-                        for payout, scenario in split["payout_sensitivity"].items():
+                        for payout, scenario in split.get("payout_sensitivity", {}).items():
                             summary, luck = scenario["summary"], scenario["luck"]
                             L.append(f"  - Holdout payout {payout}: {_sum_line(summary)}; adjusted p={luck['p_value_adjusted']} (n={luck['n']}).")
                 L.append("")
