@@ -94,7 +94,7 @@ def load_journal_decisions(patterns):
                             decisions[did] = decision
             except (OSError, ValueError, AttributeError):
                 continue
-    return sorted(decisions.values(), key=lambda d: (int(d.get("ts") or 0), str(d.get("id") or "")))
+    return sorted(decisions.values(), key=lambda d: (int(d.get("ts") or 0), str(d.get("id") or "")))[-50000:]
 
 
 def observations(rows, strategy, expiry):
