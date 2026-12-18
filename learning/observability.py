@@ -78,6 +78,8 @@ def build_observability_report(batches, journal_rows, status=None, now=None, sta
         "journal_link_coverage": round(len(linked) / len(trades), 4) if trades else 0.0,
         "missing_journal_id": sum(t.get("link_status") == "missing_journal_id" for t in trades),
         "journal_row_missing": sum(t.get("link_status") == "journal_row_missing" for t in trades),
+        "missing_broker_order_id": sum(t.get("link_status") == "order_id_missing" for t in trades),
+        "missing_journal_order_id": sum(t.get("link_status") == "journal_order_id_missing" for t in trades),
         "order_id_mismatch": sum(t.get("link_status") == "order_id_mismatch" for t in trades),
         "journal_result_mismatches": sum(bool(t.get("journal_result_mismatch")) for t in trades),
         "shadow_result_mismatches": sum(bool(t.get("shadow_result_mismatch")) for t in trades),
