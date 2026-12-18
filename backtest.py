@@ -35,7 +35,7 @@ ENTRY_DELAY = 10          # seconds between the candle close and the order (live
 MAX_OPEN = 3
 # (1-minute window, 5-minute window) exactly as scanner.py requests them.
 WINDOWS = {"B": (60, 60), "M": (50, 0), "E": (300, 100), "F": (300, 100)}
-WARMUP = {"B": 60, "M": 50, "E": 300, "F": 300}
+WARMUP = {"B": 300, "M": 50, "E": 500, "F": 500}
 
 
 def aggregate_5m(candles):
@@ -86,8 +86,12 @@ def replay(strategy, asset, candles, expiries=SHADOW_EXPIRIES, start_index=None,
         if nxt is None:
             continue                                      # gap: cannot enter at the next open
         w1 = candles[max(0, i - w1n + 1): i + 1]
+        if len(w1) != w1n or any(int(w1[j]["from"]) - int(w1[j - 1]["from"]) != 60 for j in range(1, len(w1))):
+            continue                                      # never bridge a missing 1m candle
         k = bisect.bisect_right(five_ends, close_ts)      # only 5m candles that have ENDED
         w5 = five[max(0, k - w5n): k] if w5n else []
+        if w5n and (len(w5) != w5n or any(int(w5[j]["from"]) - int(w5[j - 1]["from"]) != 300 for j in range(1, len(w5)))):
+            continue                                      # never bridge a missing 5m candle
         signal, _reason = _evaluate(strategy, asset, w1, w5)
         if not signal:
             continue
