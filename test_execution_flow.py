@@ -167,7 +167,12 @@ class ExecutionFlowTests(unittest.TestCase):
             time.sleep(2.5)
         self.assertEqual(scanner.ORDER_ACCEPTED, 0)
         self.assertTrue(any("ORDER UNKNOWN" in m for m in self.sent))
-        self.assertTrue(scanner.TRADE_EXPOSURE.can_open("EURUSD", time.time())[0])
+        self.assertFalse(scanner.TRADE_EXPOSURE.can_open("EURUSD", time.time())[0])  # may still exist at broker
+        scanner.LAST_SIGNAL_BY_ASSET.clear()
+        self.assertFalse(scanner.execute_signal(signal("EURUSD")))  # no duplicate same-pair order while acceptance is unknown
+        self.assertEqual(len(client.calls), 1)
+        future = time.time() + scanner.TRADE_EXPOSURE.expiry_seconds + scanner.TRADE_EXPOSURE.expiry_grace_seconds + 1
+        self.assertTrue(scanner.TRADE_EXPOSURE.can_open("EURUSD", future)[0])       # release only after expiry grace
         s = scanner.BATCH.summary()                       # unknown outcome = a counted, full-stake loss (never forgotten)
         self.assertEqual((s["accepted"], s["unverified"], s["net"], s["open"]), (1, 1, -1.0, 0))
 
@@ -178,6 +183,36 @@ class ExecutionFlowTests(unittest.TestCase):
         self.assertFalse(scanner.execute_signal(sig))
         self.assertEqual(client.calls, [])
         self.assertEqual(scanner.BATCH.summary()["accepted"], 0)
+
+    def test_pre_order_journal_write_uses_compare_and_swap(self):
+        store = mock.Mock()
+        store.load_with_version.return_value = (None, None)
+        sig = signal("EURUSD")
+        with mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \
+             mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), \
+             mock.patch.object(scanner, "JOURNAL_REMOTE_READY", True), \
+             mock.patch.object(scanner, "JOURNAL_REMOTE_LOAD_ERROR", ""), \
+             mock.patch.object(scanner, "_remote_store", lambda path: store):
+            self.assertTrue(scanner.persist_signal_before_order(sig))
+        store.save.assert_called_once()
+        self.assertIn("expected_sha", store.save.call_args.kwargs)
+        self.assertIsNone(store.save.call_args.kwargs["expected_sha"])
+
+    def test_pre_order_journal_version_conflict_blocks_broker_order(self):
+        store = mock.Mock()
+        store.load_with_version.return_value = (None, None)
+        store.save.side_effect = RuntimeError("shared state file changed since it was read")
+        sig = signal("EURUSD")
+        client = FakeClient()
+        scanner.IQ = client
+        with mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \
+             mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), \
+             mock.patch.object(scanner, "JOURNAL_REMOTE_READY", True), \
+             mock.patch.object(scanner, "JOURNAL_REMOTE_LOAD_ERROR", ""), \
+             mock.patch.object(scanner, "_remote_store", lambda path: store):
+            self.assertFalse(scanner.persist_signal_before_order(sig))
+            self.assertFalse(scanner.execute_signal(sig))
+        self.assertEqual(client.calls, [])
 
     def test_failed_journal_persistence_refuses_order(self):
         client = FakeClient(); scanner.IQ = client

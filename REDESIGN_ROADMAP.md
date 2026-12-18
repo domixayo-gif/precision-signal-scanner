@@ -82,13 +82,15 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 - [ ] Obtain green CI on the final Phase 6 head and review before owner approval.
 
 ### Phase 7 — execution and reliability audit
-- [ ] Verify account mode before every order and after reconnects.
-- [ ] Ensure order requests are idempotent and cannot be duplicated after timeouts/restarts.
-- [ ] Reconcile accepted, rejected, unknown, open, and settled orders against broker state.
-- [ ] Verify one-order-per-asset and maximum-open-trade constraints.
-- [ ] Test 409/shared-store contention, retry behavior, fencing, and fail-closed behavior.
-- [ ] Verify batch closure, archive durability, learning dispatch, completion marker, overlay load, and next-batch gate end-to-end.
+- [x] Verify PRACTICE account mode before every order and again before broker-result lookup; reconnect path re-verifies before trading resumes.
+- [x] Prevent blind order resubmission after a timeout; reserve the request and reconcile against broker history. Unknown acceptance retains the asset reservation through expiry grace.
+- [x] Reconcile accepted, rejected, unknown, open, and settled orders; unresolved results are marked unverified rather than guessed.
+- [x] Enforce one-order-per-asset and three-open-trade constraints, including unresolved acceptance.
+- [x] Add same-file compare-and-swap fencing to batch state and journal shards; preserve retries for unrelated branch movement and fail closed on stale writes.
+- [x] Add regression coverage for batch closure, archive durability, learning dispatch, completion marker, overlay load, and next-batch gate.
+- [ ] Verify real cross-process GitHub branch contention with two independent writers; current tests simulate same-file version conflicts and 409 retries.
 - [ ] Test runner cancellation, scheduled restart, and recovery without duplicate pollers or orders.
+- [ ] Obtain green CI on final Phase 7 head and review before owner approval.
 
 ### Phase 8 — reporting and observability
 - [ ] Provide one authoritative status report with timestamp and freshness indicator.

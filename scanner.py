@@ -13,6 +13,7 @@ from account_mode import load_account_config, mode_matches, LiveArming
 from risk_limits import DailyLossTracker
 from batch_manager import BatchManager, BATCH_STAKE, BATCH_LOSS_LIMIT, BATCH_PROFIT_TARGET, BATCH_MAX_TRADES
 import strategy_overlay
+import journal_persistence
 import uuid
 from remote_state import GitHubFileStore
 from momentum_strategy import calculate_signal as calculate_momentum_signal
@@ -243,8 +244,22 @@ def persist_signal_before_order(signal):
                 if store is None:
                     JOURNAL._mark_dirty()
                     return False
+                loader = getattr(store, "load_with_version", None)
+                if callable(loader):
+                    remote, version = loader()
+                    versioned = True
+                else:
+                    remote, version, versioned = store.load(), None, False
+                JOURNAL.merge_remote(remote)
+                if JOURNAL.get_row(jid) is None:
+                    JOURNAL._mark_dirty()
+                    return False
+                JOURNAL.save()
                 snap = JOURNAL.snapshot(day)
-                store.save(snap)
+                if versioned:
+                    store.save(snap, expected_sha=version)
+                else:
+                    store.save(snap)
             return True
     except Exception as exc:
         with JOURNAL._lock:
@@ -1386,8 +1401,8 @@ def _reconcile_unknown_order(client, result_queue, reserved_key, ctx, requested_
         return
     DAILY.record_assumed_loss(stake)
     BATCH.record_unverified(ctx.get("batch_key"))   # acceptance unknown: counted as a full loss and against the cap
-    with STATE_LOCK:
-        TRADE_EXPOSURE.complete(reserved_key)
+    # Keep the asset reservation until the requested expiry plus grace has elapsed.
+    # The broker may have accepted the order even when neither response nor history is available yet.
     LAST_ORDER_STATUS = f"UNTRACKED: {display_asset(asset)} {direction.upper()} — acceptance unknown, nothing found in broker history"
     logging.error("UNTRACKED ORDER REQUEST asset=%s direction=%s: no reply and no unambiguous match in broker history.", asset, direction)
     telegram_send(f"⚠️ ORDER UNKNOWN\n{display_asset(asset)} {direction.upper()}: no broker reply and no unambiguous matching trade in broker history. It is NOT in the P/L. Check the practice account manually.")
@@ -2068,13 +2083,11 @@ def publish_journal():
             with JOURNAL_PUBLISH_LOCK:
                 if not JOURNAL.dirty:
                     return
-                JOURNAL.save()
+                day_stores = []
                 for offset in (0, 1):   # today's and yesterday's shard (late results can still arrive)
                     day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - offset * 86400))
-                    store = _remote_store(f"journal/{day}.json")
-                    snap = JOURNAL.snapshot(day)
-                    if store is not None and (snap["rows"] or snap.get("pending")):
-                        store.save(snap)
+                    day_stores.append((day, _remote_store(f"journal/{day}.json")))
+                journal_persistence.publish_shards(JOURNAL, day_stores)
         except Exception as exc:
             with JOURNAL._lock:
                 JOURNAL._mark_dirty()

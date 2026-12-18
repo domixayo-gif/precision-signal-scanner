@@ -32,10 +32,25 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(Exception):
             GitHubFileStore("t", "o/r", "b", "f.json", http=Boom()).load()
 
+    def test_load_with_version_returns_file_sha(self):
+        url = "https://api.github.com/repos/o/r/contents/f.json"
+        store = GitHubFileStore("t", "o/r", "bot-state", "f.json", http=FakeHttp({url: {"x": 1}}))
+        data, sha = store.load_with_version()
+        self.assertEqual(data, {"x": 1})
+        self.assertEqual(sha, "abc")
+
+    def test_stale_expected_sha_refuses_to_overwrite_same_file(self):
+        url = "https://api.github.com/repos/o/r/contents/f.json"
+        http = FakeHttp({url: {"x": 1}})
+        store = GitHubFileStore("t", "o/r", "bot-state", "f.json", http=http)
+        with self.assertRaisesRegex(RuntimeError, "changed since it was read"):
+            store.save({"x": 2}, expected_sha="stale-sha")
+        self.assertEqual(http.puts, [])
+
     def test_save_sends_branch_and_sha_and_retries_on_conflict(self):
         url = "https://api.github.com/repos/o/r/contents/f.json"
         http = FakeHttp({url: {"x": 1}}, put_codes=(409, 200))
-        self.assertTrue(GitHubFileStore("t", "o/r", "bot-state", "f.json", http=http).save({"net": -2}))
+        self.assertTrue(GitHubFileStore("t", "o/r", "bot-state", "f.json", http=http).save({"net": -2}, expected_sha="abc"))
         self.assertEqual(len(http.puts), 2)
         self.assertEqual(http.puts[-1]["branch"], "bot-state")
         self.assertEqual(http.puts[-1]["sha"], "abc")

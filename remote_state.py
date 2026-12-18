@@ -17,6 +17,12 @@ import requests
 _WRITE_LOCK = threading.Lock()
 SAVE_ATTEMPTS = 6
 BACKOFF_BASE = 0.4
+_EXPECTED_SHA_UNSET = object()
+
+
+class StateVersionConflict(RuntimeError):
+    """The shared JSON file changed since the caller read it; stale state must not overwrite it."""
+
 
 
 class GitHubFileStore:
@@ -31,25 +37,33 @@ class GitHubFileStore:
     def _get(self):
         return self.http.get(self.url, headers=self.headers, params={"ref": self.branch}, timeout=self.timeout)
 
-    def load(self):
-        """Return the stored dict, or None when the file does not exist yet. Raises on any other error."""
+    def load_with_version(self):
+        """Return (stored dict or None, file SHA or None) from one consistent read."""
         response = self._get()
         if response.status_code == 404:
-            return None
+            return None, None
         response.raise_for_status()
-        return json.loads(base64.b64decode(response.json().get("content", "")).decode() or "{}")
+        body = response.json()
+        return json.loads(base64.b64decode(body.get("content", "")).decode() or "{}"), body.get("sha")
 
-    def save(self, data):
+    def load(self):
+        """Return the stored dict, or None when the file does not exist yet. Raises on any other error."""
+        return self.load_with_version()[0]
+
+    def save(self, data, expected_sha=_EXPECTED_SHA_UNSET):
         body = base64.b64encode((json.dumps(data, separators=(",", ":")) + "\n").encode()).decode()
         last = None
         with _WRITE_LOCK:
             for attempt in range(SAVE_ATTEMPTS):
                 current = self._get()
                 payload = {"message": f"bot state: {self.path}", "content": body, "branch": self.branch}
-                if current.status_code == 200:
-                    payload["sha"] = current.json().get("sha")
-                elif current.status_code != 404:
+                current_sha = current.json().get("sha") if current.status_code == 200 else None
+                if current.status_code not in (200, 404):
                     current.raise_for_status()
+                if expected_sha is not _EXPECTED_SHA_UNSET and current_sha != expected_sha:
+                    raise StateVersionConflict("shared state file changed since it was read; refusing stale overwrite")
+                if current.status_code == 200:
+                    payload["sha"] = current_sha
                 response = self.http.put(self.url, headers=self.headers, json=payload, timeout=self.timeout)
                 if response.status_code in (409, 422) and attempt < SAVE_ATTEMPTS - 1:
                     last = response
