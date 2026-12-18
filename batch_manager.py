@@ -106,14 +106,20 @@ class BatchManager:
         self.state["seq"], self.state["instance"] = self.seq, self.instance
         if self.store is not None:
             try:
-                remote = self.store.load()
+                if callable(getattr(self.store, "load_with_version", None)):
+                    remote, remote_sha = self.store.load_with_version()
+                else:
+                    remote, remote_sha = self.store.load(), None
                 if (remote and remote.get("instance") not in (None, self.instance)
                         and int(remote.get("seq", 0)) > self._known_seq):
                     self.fenced = True
                     self.error = "another scanner instance owns the batch state; this one is fenced and will not trade"
                     self.seq -= 1
                     return False
-                self.store.save(self.state)
+                if remote_sha is not None or callable(getattr(self.store, "load_with_version", None)):
+                    self.store.save(self.state, expected_sha=remote_sha)
+                else:
+                    self.store.save(self.state)
                 self._known_seq = self.seq
             except Exception as exc:
                 self.error = f"batch state could not be saved to the shared store: {exc}"[:240]
