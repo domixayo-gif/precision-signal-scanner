@@ -661,7 +661,7 @@ def write_cycle_report(state_dir, ledger, reviewed, forward, monitored, now, eli
         quality = observability_report["data_quality"]
         freshness = observability_report["status_freshness"]
         lines += ["## Broker-confirmed performance and data quality", "",
-                  f"- Closed-archive trades: {actual['n']} ({actual['wins']} wins / {actual['losses']} losses / {actual['draws']} draws); net ${actual['net']}; expectancy ${actual['expectancy']} per trade; profit factor {actual['profit_factor']}; max drawdown ${actual['max_drawdown']}.",
+                  f"- Closed-archive trades: {actual['n']} ({actual['wins']} wins / {actual['losses']} losses / {actual['draws']} draws); net ${actual['net']}; expectancy ${actual['expectancy']} per trade; realised net per stake {actual['realised_net_per_stake']}; PF {actual['profit_factor']}; max drawdown ${actual['max_drawdown']}.",
                   f"- Journal link coverage: {quality['journal_link_coverage']:.1%}; missing IDs {quality['missing_journal_id']}; missing journal rows {quality['journal_row_missing']}; order-ID mismatches {quality['order_id_mismatch']}.",
                   f"- Journal-result mismatches: {quality['journal_result_mismatches']}; shadow-result mismatches: {quality['shadow_result_mismatches']}; missing realised net values: {quality['missing_realised_net']}; duplicate order IDs: {quality['duplicate_order_ids']}.",
                   f"- Scanner status snapshot: {freshness['freshness']} (updated {freshness.get('updated_utc')}, age {freshness.get('age_minutes')} minutes). {freshness.get('reason', '')}",
