@@ -175,6 +175,13 @@ class ExecutionFlowTests(unittest.TestCase):
         self.assertEqual(client.calls, [])
         self.assertEqual(scanner.BATCH.summary()["accepted"], 0)
 
+    def test_failed_journal_persistence_refuses_order(self):
+        client = FakeClient(); scanner.IQ = client
+        with mock.patch.object(scanner, "persist_signal_before_order", lambda sig: False):
+            self.assertFalse(scanner.execute_signal(signal("EURUSD")))
+        self.assertEqual(client.calls, [])
+        self.assertEqual(scanner.BATCH.summary()["accepted"], 0)
+
     def test_orders_off_places_nothing(self):
         scanner.AUTO_TRADING_ALLOWED = False
         client = FakeClient(); scanner.IQ = client
