@@ -684,7 +684,7 @@ def write_cycle_report(state_dir, ledger, reviewed, forward, monitored, now, eli
                   f"- Scanner status snapshot: {freshness['freshness']} (updated {freshness.get('updated_utc')}, age {freshness.get('age_minutes')} minutes). {freshness.get('reason', '')}",
                   "- A stale status snapshot is last-known information only, not proof of current AUTO, account, open-order or scanner state.", ""]
         history = observability_report.get("scan_decision_history") or {}
-        lines.append(f"- Persisted scan decisions: {history.get('total', 0)}; by status {history.get('by_status', {})}; by strategy {history.get('by_strategy', {})}.")
+        lines.append(f"- Persisted scan decisions (latest up to {history.get('analysis_limit', 50000)} unique): {history.get('total', 0)}; by status {history.get('by_status', {})}; by strategy {history.get('by_strategy', {})}.")
         for reason, count in list((history.get("top_rejection_reasons") or {}).items())[:10]:
             lines.append(f"  - Persisted rejection reason: {reason}: {count}")
         for decision in list(history.get("recent") or [])[-20:]:
