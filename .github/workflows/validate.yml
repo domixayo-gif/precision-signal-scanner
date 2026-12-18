@@ -2,7 +2,6 @@ name: Validate Breakout & Retest Scanner
 
 on:
   push:
-    branches: [main]
     paths:
       - "REDESIGN_ROADMAP.md"
       - "scanner.py"
