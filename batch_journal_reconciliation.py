@@ -93,6 +93,15 @@ def reconcile_batch_journal(batch_trades, journal):
                     raise BatchJournalReconciliationError(f"journal net P/L conflicts with batch result for {order_id}")
             if not existing_outcome or existing_net is None:
                 journal.record_trade_result(order_id, expected_outcome, profit)
+                repaired_trade = row.get("trade") or {}
+                try:
+                    repaired_net = float(repaired_trade.get("net"))
+                except (TypeError, ValueError):
+                    repaired_net = float("nan")
+                if (str(repaired_trade.get("order_id") or "") != order_id
+                        or str(repaired_trade.get("outcome") or "").upper() != expected_outcome
+                        or not isfinite(repaired_net) or abs(repaired_net - profit) > 0.01):
+                    raise BatchJournalReconciliationError(f"journal result repair did not persist for {order_id}")
                 repaired_results += 1
         elif state == "open" and (journal_trade.get("outcome") or journal_trade.get("net") is not None):
             raise BatchJournalReconciliationError(f"open batch trade {order_id} is already marked settled in the journal")
