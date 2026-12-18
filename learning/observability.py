@@ -108,6 +108,7 @@ def build_observability_report(batches, journal_rows, status=None, now=None, sta
             rejection_reasons[str(decision.get("reason") or "unspecified")] += 1
     decision_history = {
         "total": len(decision_rows),
+        "analysis_limit": 50000,
         "by_status": dict(sorted(decision_status.items())),
         "by_strategy": dict(sorted(decision_strategies.items())),
         "top_rejection_reasons": dict(sorted(rejection_reasons.items(), key=lambda item: (-item[1], item[0]))[:20]),
