@@ -7,6 +7,7 @@ from learning import stats
 from trade_stats import DEFAULT_PAYOUT, summarize
 
 STRATEGIES = ("B", "M", "E", "F")
+PAYOUT_SCENARIOS = (0.70, 0.75, 0.80, 0.83, 0.85, 0.90)
 
 
 def common_windows(asset_metadata):
@@ -90,6 +91,13 @@ def compare_strategies(all_signals, asset_metadata, payout=DEFAULT_PAYOUT):
                 }
                 holdout = split["holdout"]
                 per_expiry[str(expiry)]["holdout_luck"] = stats.luck_assessment(holdout, payout, n_tests=test_count)
+                per_expiry[str(expiry)]["payout_sensitivity"] = {
+                    str(scenario): {
+                        "summary": summarize(holdout, scenario),
+                        "luck": stats.luck_assessment(holdout, scenario, n_tests=test_count),
+                    }
+                    for scenario in PAYOUT_SCENARIOS
+                }
                 per_expiry[str(expiry)]["by_regime"] = {
                     name: {regime: summarize(values, payout) for regime, values in groups.items()}
                     for name, groups in split["by_regime"].items()
