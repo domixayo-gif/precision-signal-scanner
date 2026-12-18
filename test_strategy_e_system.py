@@ -325,6 +325,13 @@ class JournalPreOrderPersistenceTests(unittest.TestCase):
         self.assertEqual(store.loads, 2)
         self.assertIn(jid, target.pending)
 
+    def test_auto_start_is_refused_when_remote_journal_is_not_ready(self):
+        with mock.patch.object(scanner, "AUTO_MODE", False), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \\
+             mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), mock.patch.object(scanner, "JOURNAL_REMOTE_READY", False), \\
+             mock.patch.object(scanner, "JOURNAL_REMOTE_LOAD_ERROR", "remote read failed"), mock.patch.object(scanner, "telegram_send", lambda *a, **k: True):
+            self.assertFalse(scanner.set_auto(True, persist=False))
+            self.assertFalse(scanner.AUTO_MODE)
+
     def test_remote_restore_failure_blocks_order_persistence(self):
         journal = SignalJournal(os.path.join(tempfile.mkdtemp(), "journal.json"), expiries=(2,), max_per_hour=0)
         decision = types.SimpleNamespace(expiry=2, reason="test", source="test", avoid=False)
