@@ -1,8 +1,8 @@
-"""A parameterised, causal signal family (reversion at extremes) that can be replayed on historical candles.
+"""A separate, experimental Z-score mean-reversion research family.
 
-DEFAULT_PARAMS reproduces the live Strategy E rule (z-score of the last 15 closes >= 3.0, slow-market gate, 5-minute
-expiry) so the genesis baseline is exactly what the scanner trades today. Every other variant differs from a parent in
-exactly ONE parameter, which is what makes the experiments controlled.
+This is NOT Strategy E and is NOT a production scanner strategy. The production strategies B/M/E/F
+are replayed independently by learning.production_replay using backtest.py. This Z family remains
+an isolated research sandbox and its baseline/experiments must never be described as deployed rules.
 
 Causality: a signal on candle i sees only candles[..i] (all closed). Entry is the OPEN of candle i+1 (+ENTRY_DELAY seconds),
 expiry uses order_expiry.calculate_raw_expiry (the broker rule the live order uses), exit is the close at that timestamp.
