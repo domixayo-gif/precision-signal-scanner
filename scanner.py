@@ -2169,15 +2169,20 @@ def _required_journal_days():
     }
     for trade in BATCH.current.get("trades", []):
         raw = trade.get("reserved_at")
-        if not raw:
-            continue
+        if raw:
+            try:
+                stamp = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+                days.add(stamp.astimezone(timezone.utc).strftime("%Y-%m-%d"))
+            except (TypeError, ValueError, OverflowError):
+                pass
+        journal_id = str(trade.get("journal_id") or "")
+        prefix = journal_id.split("-", 1)[0]
         try:
-            stamp = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-            if stamp.tzinfo is None:
-                stamp = stamp.replace(tzinfo=timezone.utc)
-            days.add(stamp.astimezone(timezone.utc).strftime("%Y-%m-%d"))
-        except (TypeError, ValueError, OverflowError):
-            continue
+            days.add(time.strftime("%Y-%m-%d", time.gmtime(int(prefix))))
+        except (TypeError, ValueError, OverflowError, OSError):
+            pass
     return sorted(days)
 
 
