@@ -35,6 +35,25 @@ class BrokerEvidenceTests(unittest.TestCase):
         self.assertEqual(trade["link_status"], "missing_journal_id")
         self.assertEqual(result["by_strategy"]["E"]["journal_missing"], 1)
 
+    def test_missing_broker_order_ids_are_retained_but_never_linked(self):
+        batch = {"batch": 3, "status": "closed", "trades": [
+            {"journal_id": "j1", "state": "won", "profit": 0.75, "strategy": "E"},
+            {"journal_id": "j2", "state": "lost", "profit": -1.0, "strategy": "E"},
+        ]}
+        result = build_executed_evidence([batch], self.rows)
+        self.assertEqual(len(result["trades"]), 2)
+        self.assertEqual([t["link_status"] for t in result["trades"]],
+                         ["order_id_missing", "order_id_missing"])
+        self.assertEqual(result["duplicate_orders"], [])
+        self.assertEqual(result["by_strategy"]["E"]["journal_linked"], 0)
+
+    def test_journal_row_without_its_broker_order_id_is_not_linked(self):
+        rows = [{"id": "j1", "ts": 1000, "trade": {"outcome": "WIN"}}]
+        trade = {"order_id": "o1", "journal_id": "j1", "state": "won", "profit": 0.75}
+        result = build_executed_evidence([{"batch": 1, "trades": [trade]}], rows)
+        self.assertEqual(result["trades"][0]["link_status"], "journal_order_id_missing")
+        self.assertEqual(result["trades"][0]["conditions"], {})
+
     def test_order_id_mismatch_is_not_used_as_market_context(self):
         rows = [dict(self.rows[0], trade={"order_id": "different-order", "outcome": "WIN"})]
         result = build_executed_evidence([{"batch": 1, "trades": [self.batches[0]["trades"][0]]}], rows)
