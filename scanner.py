@@ -13,6 +13,7 @@ from account_mode import load_account_config, mode_matches, LiveArming
 from risk_limits import DailyLossTracker
 from batch_manager import BatchManager, BATCH_STAKE, BATCH_LOSS_LIMIT, BATCH_PROFIT_TARGET, BATCH_MAX_TRADES
 import strategy_overlay
+import journal_persistence
 import uuid
 from remote_state import GitHubFileStore
 from momentum_strategy import calculate_signal as calculate_momentum_signal
