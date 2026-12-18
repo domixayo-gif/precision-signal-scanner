@@ -91,7 +91,7 @@ def build_executed_evidence(batches, journal_rows):
                 "direction": str(raw.get("direction") or (row or {}).get("direction") or "").lower(),
                 "regime": str(raw.get("regime") or (row or {}).get("regime") or ""),
                 "hour": hour, "expiry": expiry, "state": state, "result": actual,
-                "profit": profit, "ts": ts, "signal_ts": signal_ts,
+                "stake": raw.get("stake"), "profit": profit, "ts": ts, "signal_ts": signal_ts,
                 "conditions": (row or {}).get("conditions") or {},
                 "link_status": link_status, "journal_result": recorded,
                 "journal_result_mismatch": journal_mismatch,
