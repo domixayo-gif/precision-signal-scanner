@@ -48,7 +48,7 @@ After each stacked merge, refresh the next parent PR's head SHA and require gree
 2. Merge one phase at a time; wait for its workflow checks before merging the next dependent phase.
 3. Before any scanner workflow restart, confirm the broker session is PRACTICE and verify the current strategy, AUTO preference, $1 stake, -$20 / +$30 batch stops, 100-trade cap, and open/unknown orders from a fresh heartbeat.
 4. Confirm journal restore and active-batch reconciliation succeeded; if either is unavailable, leave AUTO off.
-5. Run the no-order validation first. Then, only with explicit owner approval, run controlled PRACTICE validation and verify each accepted order and settled result against broker history.
+5. The first integrated scanner workflow is deliberately launched with `ORDER_EXECUTION=off`; verify a fresh broker-confirmed PRACTICE heartbeat, journal restore/reconciliation, batch state, and owner STOP controls with no orders. Only after those checks pass, remove the temporary workflow override in a separately reviewed change, let the scanner restart, and verify controlled $1 PRACTICE orders and settled results against broker history.
 6. Confirm one scanner workflow is active, the supervisor is managing the child process, the watchdog is healthy, and the owner can issue STOP AUTO or cancel the workflow.
 7. Do not enable REAL mode, increase stake, change batch limits, or promote a strategy as part of this release.
 
