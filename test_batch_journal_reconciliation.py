@@ -81,6 +81,17 @@ class BatchJournalReconciliationTests(unittest.TestCase):
         self.assertEqual(result["checked"], 1)
         self.assertEqual(result["repaired_order_links"], 0)
 
+    def test_duplicate_order_or_journal_ids_block_reconciliation(self):
+        journal = FakeJournal([
+            {"id": "j1", "trade": {"order_id": "o1", "expiry": 2, "stake": 1.0}},
+            {"id": "j2", "trade": {"order_id": "o1", "expiry": 2, "stake": 1.0}},
+        ])
+        with self.assertRaisesRegex(BatchJournalReconciliationError, "duplicate broker order ID"):
+            reconcile_batch_journal([
+                batch_trade(state="open", profit=None),
+                batch_trade(journal_id="j2", state="open", profit=None),
+            ], journal)
+
     def test_unplaced_reservation_is_ignored(self):
         result = reconcile_batch_journal([batch_trade(journal_id="", order_id="", state="not_placed")],
                                          FakeJournal([]))
