@@ -3,6 +3,7 @@
 This module reports historical candle replay separately from broker-confirmed PRACTICE
 results. It never changes the active strategy, expiry, overlay, or execution settings.
 """
+import csv
 import hashlib
 import json
 import math
@@ -17,11 +18,10 @@ STRATEGIES = ("B", "M", "E", "F")
 
 
 def validate_candles(candles):
-    """Reject malformed, duplicate, unordered or gapped 1-minute source data."""
+    """Reject malformed, duplicate, unordered and invalid OHLC data; record gaps for window purging."""
     if not isinstance(candles, list) or len(candles) < 2:
         return {"valid": False, "reason": "fewer than two candles", "count": len(candles or [])}
-    seen = set()
-    previous = None
+    seen, previous, gaps = set(), None, []
     for index, candle in enumerate(candles):
         try:
             stamp = int(candle["from"])
@@ -32,17 +32,34 @@ def validate_candles(candles):
             return {"valid": False, "reason": f"duplicate candle timestamp {stamp}", "count": len(candles)}
         if previous is not None and stamp <= previous:
             return {"valid": False, "reason": f"timestamps are not strictly increasing at {stamp}", "count": len(candles)}
-        if previous is not None and stamp - previous != 60:
-            return {"valid": False, "reason": f"missing 1-minute candle between {previous} and {stamp}", "count": len(candles)}
+        if previous is not None and stamp - previous > 60:
+            gaps.append({"after": previous, "before": stamp, "missing_minutes": (stamp - previous) // 60 - 1})
         if not all(math.isfinite(x) and x > 0 for x in (o, h, low, close)):
             return {"valid": False, "reason": f"non-positive or non-finite OHLC at {stamp}", "count": len(candles)}
         if h < max(o, close, low) or low > min(o, close, h):
             return {"valid": False, "reason": f"invalid OHLC range at {stamp}", "count": len(candles)}
         seen.add(stamp)
         previous = stamp
-    return {"valid": True, "reason": "", "count": len(candles),
+    return {"valid": True, "reason": "", "count": len(candles), "gap_count": len(gaps), "gaps": gaps,
             "start_ts": int(candles[0]["from"]), "end_ts": int(candles[-1]["from"]),
             "sha256": hashlib.sha256(json.dumps(candles, sort_keys=True, separators=(",", ":")).encode()).hexdigest()}
+
+
+def read_csv_source(path):
+    """Read CSV in source order and flag malformed rows instead of silently dropping them."""
+    rows = []
+    try:
+        with open(path, newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            for index, row in enumerate(reader, start=2):
+                try:
+                    rows.append({"from": int(float(row["from"])), "open": float(row["open"]), "high": float(row["high"]),
+                                 "low": float(row["low"]), "close": float(row["close"])})
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    return rows, {"valid": False, "reason": f"malformed CSV row {index}", "count": len(rows)}
+    except OSError as exc:
+        return [], {"valid": False, "reason": str(exc), "count": 0}
+    return rows, validate_candles(rows)
 
 
 def market_type(asset):
@@ -52,12 +69,13 @@ def market_type(asset):
 def replay_production(data, payout=DEFAULT_PAYOUT):
     """Replay every executable production strategy on identical valid asset histories."""
     valid, rejected = {}, {}
+    source_validation = getattr(data, "source_validation", {})
     for asset, candles in sorted(data.candles.items()):
-        check = validate_candles(candles)
-        if check["valid"]:
+        check = source_validation.get(asset) or validate_candles(candles)
+        if check.get("valid"):
             valid[asset] = check
         else:
-            rejected[asset] = check["reason"]
+            rejected[asset] = check.get("reason", "invalid source data")
 
     all_signals = {strategy: [] for strategy in STRATEGIES}
     for strategy in STRATEGIES:
@@ -70,7 +88,7 @@ def replay_production(data, payout=DEFAULT_PAYOUT):
         "schema": 1,
         "evidence_type": "historical_production_strategy_replay_not_broker_confirmed",
         "payout_assumption": payout,
-        "entry_model": "next 1-minute candle open; 10-second timestamp offset; this is a causal approximation, not exact broker fill",
+        "entry_model": "next 1-minute candle open; 10-second timestamp offset; causal approximation, not exact broker fill",
         "exposure_model": "one open trade per asset and at most three open trades per strategy/expiry",
         "valid_assets": valid,
         "rejected_assets": rejected,
@@ -93,14 +111,13 @@ def replay_production(data, payout=DEFAULT_PAYOUT):
 
 
 def write_manifest(history_dir, manifest_path):
-    """Write an immutable-input manifest (file SHA-256, range, row count, asset class)."""
+    """Write a source-order manifest with file hashes, range, row count, and asset class."""
     entries = []
     for filename in sorted(os.listdir(history_dir)):
         if not filename.lower().endswith(".csv"):
             continue
         path = os.path.join(history_dir, filename)
-        candles = backtest.load_candles_csv(path)
-        check = validate_candles(candles)
+        candles, check = read_csv_source(path)
         entries.append({"file": filename, "asset": filename[:-4], "market": market_type(filename[:-4]),
                         "validation": check, "file_sha256": _file_hash(path)})
     payload = {"schema": 1, "files": entries}
