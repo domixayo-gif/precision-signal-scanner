@@ -9,7 +9,7 @@ class BrokerEvidenceTests(unittest.TestCase):
             {"id": "j1", "ts": 1000, "conditions": {"adx14": 24},
              "shadow": {"2": "win"}, "trade": {"order_id": "o1", "expiry": 2, "outcome": "WIN", "net": 0.83}},
             {"id": "j2", "ts": 2000, "conditions": {"adx14": 18},
-             "shadow": {"2": "win"}, "trade": {"order_id": "o2", "expiry": 2, "outcome": "LOSS", "net": -1.0}},
+             "shadow": {"2": "win"}, "trade": {"order_id": "o2", "expiry": 2, "outcome": "WIN", "net": -1.0}},
         ]
         self.batches = [{"batch": 1, "status": "closed", "trades": [
             {"key": "k1", "order_id": "o1", "journal_id": "j1", "state": "won", "profit": 0.83,
