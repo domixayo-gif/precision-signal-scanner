@@ -37,11 +37,12 @@ def _summary(trades):
     lo, hi = wilson_interval(wins, decided)
     return {"n": len(trades), "wins": wins, "losses": losses, "draws": draws,
             "win_rate": wins / decided if decided else None, "wilson_low": lo, "wilson_high": hi,
-            "net": round(sum(profits), 2) if profits else None,
+            "net": round(sum(profits), 2) if trades and len(profits) == len(trades) else None,
             "net_values_complete": len(profits) == len(trades),
             "expectancy": round(sum(profits) / len(trades), 4) if trades and len(profits) == len(trades) else None,
-            "profit_factor": round(gross_win / gross_loss, 4) if gross_loss else (None if not gross_win else "infinite"),
-            "max_drawdown": round(max_dd, 2)}
+            "profit_factor": (round(gross_win / gross_loss, 4) if gross_loss else ("infinite" if gross_win else None))
+                             if len(profits) == len(trades) else None,
+            "max_drawdown": round(max_dd, 2) if len(profits) == len(trades) else None}
 
 
 def _group_summary(trades, key_fn):
@@ -110,7 +111,7 @@ def evaluate_strategy(trades, payout=0.83, criteria=None, duplicate_orders=0, ma
     elif total["n"] >= criteria.min_trades_failing and (
             (total["expectancy"] is not None and total["expectancy"] <= criteria.failing_expectancy) or
             (criteria.failing_wilson_high_below_breakeven and total["wilson_high"] < be) or
-            total["max_drawdown"] > criteria.max_drawdown_units * 2):
+            (total["max_drawdown"] is not None and total["max_drawdown"] > criteria.max_drawdown_units * 2)):
         status = "suspended"
         reasons = ["broker-confirmed results meet a failure threshold; owner review required before reuse"]
     else:
@@ -120,7 +121,7 @@ def evaluate_strategy(trades, payout=0.83, criteria=None, duplicate_orders=0, ma
         eligible = (total["n"] >= MIN_ELIGIBLE_TRADES and days >= MIN_ELIGIBLE_DAYS and data_quality and stable_groups and
                     total["expectancy"] is not None and total["expectancy"] >= criteria.min_expectancy and
                     total["profit_factor"] is not None and (total["profit_factor"] == "infinite" or total["profit_factor"] >= criteria.min_profit_factor) and
-                    total["wilson_low"] > be and total["max_drawdown"] <= criteria.max_drawdown_units and
+                    total["wilson_low"] > be and total["max_drawdown"] is not None and total["max_drawdown"] <= criteria.max_drawdown_units and
                     no_trade_lo > 0 and no_trade_p < 0.05 and comparison_ok)
         if eligible:
             status = "eligible"
@@ -141,7 +142,7 @@ def evaluate_strategy(trades, payout=0.83, criteria=None, duplicate_orders=0, ma
                 reasons.append("profit factor has not reached the required threshold")
             if total["wilson_low"] <= be:
                 reasons.append("win-rate confidence lower bound has not cleared break-even")
-            if total["max_drawdown"] > criteria.max_drawdown_units:
+            if total["max_drawdown"] is not None and total["max_drawdown"] > criteria.max_drawdown_units:
                 reasons.append("drawdown exceeds the eligibility threshold")
             if no_trade_lo <= 0 or no_trade_p >= 0.05:
                 reasons.append("net expectancy has not cleared the no-trade baseline with statistical confidence")
