@@ -26,7 +26,7 @@ import time
 from collections import defaultdict
 
 import strategy_overlay
-from learning import experiments, stats
+from learning import experiments, stats, eligibility
 from learning.criteria import Criteria
 from learning.ledger import Ledger
 from learning.safety import INVARIANTS, verify_scanner_invariants
@@ -607,7 +607,7 @@ def _next_action(version, reviews, monitored, forward):
     return "Study the next closed batch; the strategy stays on its current version."
 
 
-def write_cycle_report(state_dir, ledger, reviewed, forward, monitored, now):
+def write_cycle_report(state_dir, ledger, reviewed, forward, monitored, now, eligibility_report=None):
     """Plain-language report of one learning cycle (also kept permanently under reports/). Only real results are shown."""
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
     lines = [f"# Strategy learning cycle {stamp} UTC", ""]
@@ -655,6 +655,19 @@ def write_cycle_report(state_dir, ledger, reviewed, forward, monitored, now):
             lines.append("- Version history: " + " → ".join(h["version"] for h in history))
         lines.append(f"- **Next learning action:** {_next_action(version, [rv for _, rv in mine], [m for m in monitored if m['strategy'] == strategy], [f for f in forward if f.get('strategy') == strategy])}")
         lines.append("")
+    if eligibility_report:
+        active = eligibility_report.get("active_strategy") or "unknown"
+        lines += ["## Strategy eligibility (broker-confirmed results only)", "",
+                  f"- Current selected strategy: {active}. This report does not change it.",
+                  "- No-trade baseline expectancy: $0.00 per trade. Eligibility is advisory; switching still requires explicit owner approval.", ""]
+        for strategy, item in eligibility_report["strategies"].items():
+            summary = item["summary"]
+            lines.append(f"- **{strategy}: {item['status']}** — {summary['n']} settled trades; net {summary['net']}; expectancy {summary['expectancy']}; PF {summary['profit_factor']}; max drawdown {summary['max_drawdown']}; journal-link coverage {item['data_quality']['link_coverage']:.1%}.")
+            if item.get("comparison_to_incumbent_expectancy_delta") is not None and strategy != active:
+                lines.append(f"  - Expectancy difference vs incumbent {active}: {item['comparison_to_incumbent_expectancy_delta']:+.4f}.")
+            for reason in item["reasons"]:
+                lines.append(f"  - {reason}")
+        lines.append("")
     lines += ["Learning can only BLOCK signals. It cannot change the $1 stake, $20 loss limit, $30 profit target, 100-trade cap, PRACTICE-only rule, expiry or entry conditions.",
               f"Ledger head: {ledger.head()}"]
     os.makedirs(os.path.join(state_dir, "reports"), exist_ok=True)
@@ -671,7 +684,7 @@ def retire_overlay(state_dir, strategy, reason, clock=time.time):
     write_overlay(state_dir, strategy, overlay_state(ledger, strategy), ledger)
 
 
-def review_pending_batches(state_dir, batches_dir, journal_patterns, repo_dir=".", clock=time.time, resamples=1500):
+def review_pending_batches(state_dir, batches_dir, journal_patterns, repo_dir=".", clock=time.time, resamples=1500, active_strategy_file=""):
     """Entry point used by `python -m learning review-batches`. Never raises for ordinary data problems."""
     now = float(clock())
     os.makedirs(state_dir, exist_ok=True)
@@ -720,6 +733,10 @@ def review_pending_batches(state_dir, batches_dir, journal_patterns, repo_dir=".
         done.append(record)
     monitored = monitor_promoted(ledger, state_dir, rows, batches, criteria)       # broker-confirmed only
     forward = forward_cycle(ledger, state_dir, rows, batches, criteria, now)
-    write_cycle_report(state_dir, ledger, done, forward, monitored, now)
+    active_strategy = eligibility.load_active_strategy(active_strategy_file) if active_strategy_file else ""
+    eligibility_report = eligibility.build_eligibility_report(batches, rows, active_strategy, criteria)
+    with open(os.path.join(state_dir, "strategy_eligibility.json"), "w", encoding="utf-8") as handle:
+        json.dump(eligibility_report, handle, indent=1, sort_keys=True, default=str)
+    write_cycle_report(state_dir, ledger, done, forward, monitored, now, eligibility_report)
     return {"reviewed": [{"batch": r["batch"], "verdict": r["verdict"]} for r in done], "forward": forward,
-            "monitored": monitored, "ledger_head": ledger.head()}
+            "monitored": monitored, "strategy_eligibility": eligibility_report, "ledger_head": ledger.head()}
