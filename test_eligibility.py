@@ -16,7 +16,7 @@ def make_trades(n=200, result="win"):
         profit = 0.83 if result == "win" else -1.0 if result == "loss" else 0.0
         rows.append({"order_id": f"order-{i}", "journal_id": f"journal-{i}", "link_status": "linked",
                      "journal_result_mismatch": False, "strategy": "E", "asset": assets[i % 3],
-                     "direction": "call", "regime": regime, "hour": hour, "signal_ts": 1_800_000_000 + i * 60,
+                     "direction": "call", "regime": regime, "hour": hour, "signal_ts": 1_800_000_000 + (i // 20) * 86400 + (i % 20) * 3600,
                      "result": result, "profit": profit})
     return rows
 
@@ -28,11 +28,23 @@ class StrategyEligibilityTests(unittest.TestCase):
         self.assertEqual(result["no_trade_baseline_expectancy"], 0.0)
 
     def test_200_stable_linked_profitable_broker_trades_can_be_eligible(self):
-        result = evaluate_strategy(make_trades())
+        result = evaluate_strategy(make_trades(), is_incumbent=True)
         self.assertEqual(result["status"], "eligible", result["reasons"])
         self.assertEqual(result["summary"]["n"], 200)
         self.assertTrue(result["stability"]["stable"])
         self.assertEqual(result["data_quality"]["link_coverage"], 1.0)
+
+    def test_candidate_without_same_day_incumbent_comparison_is_not_eligible(self):
+        result = evaluate_strategy(make_trades())
+        self.assertEqual(result["status"], "forward_testing")
+        self.assertTrue(any("incumbent" in reason for reason in result["reasons"]))
+
+    def test_closed_batches_only_are_used_for_eligibility(self):
+        batch = {"batch": 1, "status": "running", "trades": [{"order_id": "o1", "journal_id": "j1",
+                 "state": "won", "profit": 0.83, "strategy": "E", "asset": "EURUSD",
+                 "direction": "call", "expiry": 2, "regime": "trend", "hour": 10}]}
+        report = build_eligibility_report([batch], [], active_strategy="E")
+        self.assertEqual(report["strategies"]["E"]["status"], "research_only")
 
     def test_weak_broker_results_are_suspended(self):
         result = evaluate_strategy(make_trades(result="loss"))
@@ -59,7 +71,7 @@ class StrategyEligibilityTests(unittest.TestCase):
         self.assertEqual(result["status"], "retired")
 
     def test_report_compares_to_incumbent_without_changing_selection(self):
-        batch = {"batch": 1, "trades": [{"order_id": "o1", "journal_id": "j1", "state": "won",
+        batch = {"batch": 1, "status": "closed", "trades": [{"order_id": "o1", "journal_id": "j1", "state": "won",
                  "profit": 0.83, "strategy": "E", "asset": "EURUSD", "direction": "call",
                  "expiry": 2, "regime": "trend", "hour": 10}]}
         journal = [{"id": "j1", "strategy": "E", "asset": "EURUSD", "direction": "call", "ts": 1_800_000_000,
