@@ -23,6 +23,7 @@ on:
       - "test_broker_evidence.py"
       - "test_signal_journal.py"
       - "test_learning.py"
+      - "test_eligibility.py"
       - "test_production_replay.py"
       - "test_backtest_production.py"
       - "test_fair_comparison.py"
