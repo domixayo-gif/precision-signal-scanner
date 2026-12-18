@@ -40,7 +40,7 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 - [x] Serialize scanner journal snapshot-and-write operations and publish detached snapshots to prevent stale local writes from overwriting newer rows.\n- [ ] Verify scanner and learning-workflow branch writes under simultaneous cross-process contention.
 - [ ] Reconcile every settled batch trade to exactly one broker order and one signal record where available.
 - [x] Report missing and mismatched journal/order links separately; preserve the broker result as authoritative.\n- [ ] Quarantine conflicting records for manual investigation; never silently treat missing data as a loss or a win.
-- [ ] Add data-quality gates and visible coverage percentages to reports.
+- [x] Add data-quality gates and visible coverage percentages to reports.
 - [ ] Add tests for delayed settlement, duplicate writes, partial journal publication, and end-to-end missing-journal recovery (restart, pending rows, forced IDs, synchronous remote restore, concurrent publication and fail-closed order tests are now present).
 - [x] Final PR #41 validation passed: 300 tests, including scanner compilation and the full regression suite.
 - [ ] Review PR #41 diff with the owner and obtain approval before merge/deployment.
@@ -96,7 +96,8 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 - [x] Provide one authoritative learning-cycle report with scanner status timestamp and explicit fresh/stale/unavailable label.
 - [x] Show actual broker-confirmed results separately from shadow and historical replay results.
 - [x] Show strategy, asset, regular/OTC market, direction, UTC hour, regime, expiry, realised net per stake, and actual net P/L breakdowns.
-- [x] Show aggregate last-scan rejection reasons and historical replay signal-rejection diagnostics; a full per-signal accepted/rejected event stream remains a separate instrumentation task.
+- [x] Show aggregate last-scan rejection reasons, bounded per-asset accepted/rejected decisions for the most recent scan, and historical replay signal-rejection diagnostics.
+- [ ] Persist the full per-signal decision history across scanner restarts and learning cycles.
 - [x] Show data-quality failures, journal link coverage, mismatches, missing net values, duplicate IDs, last-known open/unknown orders, and learning status with freshness warnings.
 - [x] Preserve the hash-chained audit trail for candidate tests, forward tests, promotion, monitoring and rollback.
 - [ ] Obtain green CI on the final Phase 8 head and review before owner approval.
