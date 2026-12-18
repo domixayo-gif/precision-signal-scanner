@@ -159,6 +159,20 @@ class ExecutionFlowTests(unittest.TestCase):
         self.assertEqual(scanner.ORDER_ACCEPTED, 1)
         self.assertEqual(scanner.SESSION_LEDGER.accepted, 1)
 
+    def test_scan_decision_telemetry_records_asset_status_and_reason_in_status(self):
+        decisions = []
+        scanner._append_scan_decision(decisions, "E", "EURUSD", "rejected", "EMA trend conflict",
+                                      {"direction": "put", "candle_time": 123, "market_regime": "range",
+                                       "expiry_minutes": 2})
+        self.assertEqual(len(decisions), 1)
+        self.assertEqual(decisions[0]["asset"], "EURUSD")
+        self.assertEqual(decisions[0]["status"], "rejected")
+        self.assertEqual(decisions[0]["reason"], "EMA trend conflict")
+        self.assertEqual(decisions[0]["regime"], "range")
+        with mock.patch.object(scanner, "LAST_SCAN_DECISIONS", decisions):
+            status = scanner.build_status()
+        self.assertEqual(status["last_scan"]["decisions"][0]["reason"], "EMA trend conflict")
+
     def test_no_reply_and_nothing_in_history_is_reported_untracked(self):
         client = FakeClient(delay=60.0, history_rows=[])
         scanner.IQ = client
