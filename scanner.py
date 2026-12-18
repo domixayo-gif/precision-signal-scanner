@@ -53,6 +53,9 @@ STATE_BRANCH = os.getenv("STATE_BRANCH", "bot-state")
 def _remote_store(path):
     token, repo = os.getenv("GITHUB_TOKEN", ""), os.getenv("GITHUB_REPOSITORY", "")
     return GitHubFileStore(token, repo, STATE_BRANCH, path) if token and repo else None
+
+def remote_journal_configured():
+    return bool(GITHUB_TOKEN or GITHUB_REPOSITORY)
 # The daily loss limit is NO LONGER a trading restriction (limit 0 = never blocks). Daily P/L is still recorded for information.
 DAILY = DailyLossTracker(os.path.join(os.getenv("STATE_DIR", "state"), "daily_pnl.json"), 0, store=_remote_store("daily_pnl.json"))
 
@@ -226,7 +229,7 @@ def persist_signal_before_order(signal):
     if not jid:
         return False
     try:
-        if GITHUB_TOKEN and GITHUB_REPOSITORY and (not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR):
+        if remote_journal_configured() and (not GITHUB_TOKEN or not GITHUB_REPOSITORY or not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR):
             logging.error("Refusing order: remote signal journal was not restored successfully: %s", JOURNAL_REMOTE_LOAD_ERROR or "load not complete")
             return False
         with JOURNAL_PUBLISH_LOCK:
@@ -255,7 +258,7 @@ def queue_auto_signal(signal, expected_generation=None):
     with STATE_LOCK:
         if (not AUTO_MODE or expected_generation is None
                 or expected_generation != AUTO_SESSION_GENERATION
-                or (GITHUB_TOKEN and GITHUB_REPOSITORY and (not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR))):
+                or (remote_journal_configured() and (not GITHUB_TOKEN or not GITHUB_REPOSITORY or not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR))):
             return False
         queued = dict(signal)
         queued["_auto_generation"] = expected_generation
@@ -1174,7 +1177,7 @@ def batch_housekeeping():
                 if telegram_send(BATCH.build_report()):
                     BATCH.mark_report_sent()
             elif (AUTO_START_REQUESTED and not AUTO_MODE and AUTO_TRADING_ALLOWED and ACCOUNT_MODE == "PRACTICE"
-                  and (not GITHUB_TOKEN or not GITHUB_REPOSITORY or (JOURNAL_REMOTE_READY and not JOURNAL_REMOTE_LOAD_ERROR))
+                  and (not remote_journal_configured() or (GITHUB_TOKEN and GITHUB_REPOSITORY and JOURNAL_REMOTE_READY and not JOURNAL_REMOTE_LOAD_ERROR))
                   and not STRATEGY_SETTINGS.get(ACTIVE_STRATEGY, {}).get("signal_only")):
                 # Never roll into another batch until the previous batch's complete learning
                 # workflow has finished and its resulting filter is loaded into memory.
@@ -1598,7 +1601,7 @@ def set_auto(enabled, reason="", persist=True, resumable=False):
     clears the saved "AUTO wanted" flag, so a safety stop is never undone automatically."""
     global AUTO_MODE, AUTO_SESSION_GENERATION, AUTO_STOP_REASON, AUTO_START_REQUESTED
     enabled = bool(enabled)
-    if enabled and GITHUB_TOKEN and GITHUB_REPOSITORY and (not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR):
+    if enabled and remote_journal_configured() and (not GITHUB_TOKEN or not GITHUB_REPOSITORY or not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR):
         telegram_send("🛑 AUTO start refused: the saved signal journal has not been restored. No untracked orders will be placed.")
         logging.error("AUTO start refused because remote signal journal is unavailable: %s", JOURNAL_REMOTE_LOAD_ERROR or "not loaded")
         return False
@@ -2082,10 +2085,15 @@ def publish_journal():
 def load_remote_journal():
     """Synchronously restore today's and yesterday's shards before AUTO can place orders."""
     global JOURNAL_REMOTE_READY, JOURNAL_REMOTE_LOAD_ERROR
-    if not GITHUB_TOKEN or not GITHUB_REPOSITORY:
+    if not GITHUB_TOKEN and not GITHUB_REPOSITORY:
         JOURNAL_REMOTE_READY = True  # local-only development/test mode
         JOURNAL_REMOTE_LOAD_ERROR = ""
         return True
+    if not GITHUB_TOKEN or not GITHUB_REPOSITORY:
+        JOURNAL_REMOTE_READY = False
+        JOURNAL_REMOTE_LOAD_ERROR = "incomplete remote journal credentials"
+        logging.error("Remote journal configuration is incomplete; AUTO orders will remain blocked.")
+        return False
     try:
         with JOURNAL_PUBLISH_LOCK:
             for offset in (0, 1):
