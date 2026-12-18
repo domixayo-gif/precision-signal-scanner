@@ -5,6 +5,7 @@ import unittest
 
 from learning.eligibility import build_eligibility_report, evaluate_strategy, load_active_strategy
 from learning.criteria import Criteria
+from learning import strategy_review
 
 
 def make_trades(n=200, result="win"):
@@ -80,6 +81,27 @@ class StrategyEligibilityTests(unittest.TestCase):
         self.assertEqual(report["active_strategy"], "E")
         self.assertTrue(report["strategies"]["E"]["active_strategy"])
         self.assertFalse(report["selection_changed"])
+
+    def test_learning_cycle_writes_eligibility_report_and_keeps_selection_read_only(self):
+        root = os.path.dirname(os.path.abspath(__file__))
+        temp = tempfile.mkdtemp()
+        batches = os.path.join(temp, "batches")
+        state = os.path.join(temp, "learning")
+        os.makedirs(batches)
+        journal_path = os.path.join(temp, "journal.json")
+        with open(journal_path, "w") as handle:
+            json.dump({"rows": [], "pending": []}, handle)
+        active_path = os.path.join(temp, "active_strategy.json")
+        with open(active_path, "w") as handle:
+            json.dump({"strategy": "E"}, handle)
+        out = strategy_review.review_pending_batches(state, batches, [journal_path],
+                                                      repo_dir=root, active_strategy_file=active_path)
+        self.assertEqual(out["strategy_eligibility"]["active_strategy"], "E")
+        self.assertFalse(out["strategy_eligibility"]["selection_changed"])
+        self.assertTrue(os.path.exists(os.path.join(state, "strategy_eligibility.json")))
+        report = open(os.path.join(state, "strategy_report.md")).read()
+        self.assertIn("Strategy eligibility (broker-confirmed results only)", report)
+        self.assertIn("This report does not change it", report)
 
     def test_active_strategy_is_read_only_and_validated(self):
         path = os.path.join(tempfile.mkdtemp(), "active_strategy.json")
