@@ -23,6 +23,28 @@ class FakeStore:
         return True
 
 
+class VersionedStore(FakeStore):
+    def __init__(self):
+        super().__init__()
+        self.version = 0
+        self.race_before_save = False
+
+    def load_with_version(self):
+        data = None if self.data is None else __import__("json").loads(__import__("json").dumps(self.data))
+        return data, self.version if self.data is not None else None
+
+    def save(self, data, expected_sha=None):
+        if self.race_before_save:
+            self.race_before_save = False
+            self.data = dict(self.data or {})
+            self.data["external_concurrent_update"] = True
+            self.version += 1
+        if expected_sha != (self.version if self.data is not None else None):
+            raise RuntimeError("shared state file changed since it was read")
+        super().save(data)
+        self.version += 1
+
+
 class Clock:
     def __init__(self, t=1_800_000_000):
         self.t = t
@@ -210,6 +232,16 @@ class PersistenceTests(Base):
         self.assertFalse(ok)
         self.assertEqual(len(m.current["trades"]), 0)
         self.assertFalse(m.can_open()[0])         # stays closed until restart: no state, no trading
+
+    def test_same_file_concurrent_update_cannot_be_overwritten_by_stale_batch_state(self):
+        store = VersionedStore()
+        m = BatchManager(self.path, store=store, instance_id="A", clock=self.clock)
+        store.race_before_save = True
+        ok, why = m.reserve("k1", meta(1))
+        self.assertFalse(ok)
+        self.assertIn("changed since it was read", why)
+        self.assertEqual(m.current["trades"], [])
+        self.assertFalse(m.can_open()[0])
 
     def test_second_instance_fences_the_first(self):
         a = self.make("A")
