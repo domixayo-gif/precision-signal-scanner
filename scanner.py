@@ -238,11 +238,14 @@ def persist_signal_before_order(signal):
                 day = time.strftime("%Y-%m-%d", time.gmtime(int(row.get("ts", 0))))
                 store = _remote_store(f"journal/{day}.json")
                 if store is None:
+                    JOURNAL._mark_dirty()
                     return False
                 snap = JOURNAL.snapshot(day)
                 store.save(snap)
             return True
     except Exception as exc:
+        with JOURNAL._lock:
+            JOURNAL._mark_dirty()
         logging.error("Could not persist signal %s before order: %s", jid, exc)
         return False
 
@@ -2070,6 +2073,8 @@ def publish_journal():
                     if store is not None and (snap["rows"] or snap.get("pending")):
                         store.save(snap)
         except Exception as exc:
+            with JOURNAL._lock:
+                JOURNAL._mark_dirty()
             logging.warning("Could not save signal journal: %s", exc)
     threading.Thread(target=worker, daemon=True, name="journal-publisher").start()
 
