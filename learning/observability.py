@@ -22,13 +22,16 @@ def _summary(trades):
     from learning.broker_evidence import summarize_actual
     out = summarize_actual(trades)
     stakes = [float(t["stake"]) for t in trades if t.get("stake") is not None]
+    stakes_complete = len(stakes) == len(trades) and all(value > 0 for value in stakes)
+    profits_complete = bool(out.get("profit_values_complete"))
     wins = [float(t["profit"]) for t in trades if t.get("result") == "win" and t.get("profit") is not None]
     losses = [float(t["profit"]) for t in trades if t.get("result") == "loss" and t.get("profit") is not None]
     out.update({
-        "avg_stake": round(sum(stakes) / len(stakes), 4) if stakes else None,
-        "realised_net_per_stake": round(out["net"] / sum(stakes), 4) if stakes and out["net"] is not None and sum(stakes) else None,
-        "avg_win_net": round(sum(wins) / len(wins), 4) if wins else None,
-        "avg_loss_net": round(sum(losses) / len(losses), 4) if losses else None,
+        "avg_stake": round(sum(stakes) / len(stakes), 4) if stakes_complete and stakes else None,
+        "stake_values_complete": stakes_complete,
+        "realised_net_per_stake": round(out["net"] / sum(stakes), 4) if stakes_complete and stakes and out["net"] is not None and sum(stakes) else None,
+        "avg_win_net": round(sum(wins) / len(wins), 4) if profits_complete and wins else None,
+        "avg_loss_net": round(sum(losses) / len(losses), 4) if profits_complete and losses else None,
         "active_days": len({_daily_key(t.get("signal_ts") or t.get("ts")) for t in trades}),
     })
     return out
@@ -84,6 +87,7 @@ def build_observability_report(batches, journal_rows, status=None, now=None, sta
         "journal_result_mismatches": sum(bool(t.get("journal_result_mismatch")) for t in trades),
         "shadow_result_mismatches": sum(bool(t.get("shadow_result_mismatch")) for t in trades),
         "missing_realised_net": sum(t.get("profit") is None for t in trades),
+        "missing_or_invalid_stake": sum(t.get("stake") is None for t in trades),
         "duplicate_order_ids": len(evidence["duplicate_orders"]),
     }
     safe_status = None
