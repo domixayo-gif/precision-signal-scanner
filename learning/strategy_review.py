@@ -274,6 +274,17 @@ def _actual_daily(trades):
     return {day: tuple(values) for day, values in days.items()}
 
 
+def _trade_evidence_fingerprint(trades, invalid_links=(), duplicates=()):
+    payload = {
+        "trades": sorted((str(t.get("order_id") or ""), str(t.get("journal_id") or ""),
+                          int(t.get("signal_ts") or 0), t.get("result"), t.get("profit"),
+                          t.get("link_status")) for t in trades),
+        "invalid": sorted((str(t.get("order_id") or ""), str(t.get("link_status") or "")) for t in invalid_links),
+        "duplicates": sorted(str(t.get("order_id") or "") for t in duplicates),
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def _forward_trade_rows(batches, rows, strategy, expiry, since_ts):
     evidence = build_executed_evidence(batches, rows)
     all_rows = [t for t in evidence["trades"] if t["strategy"] == strategy and
@@ -469,6 +480,15 @@ def forward_cycle(ledger, state_dir, rows, batches, criteria, now):
                 continue
             forward_rows, invalid, duplicates = _forward_trade_rows(
                 batches, rows, strategy, candidate["expiry"], candidate["validated_at_ts"])
+            fingerprint = _trade_evidence_fingerprint(forward_rows, invalid, duplicates)
+            last_fingerprint = next((record["payload"].get("evidence_fingerprint") for record in reversed(ledger.records("overlay_event"))
+                                     if record["payload"].get("strategy") == strategy and
+                                     record["payload"].get("candidate_id") == cid and
+                                     record["payload"].get("event") == "forward_tested"), None)
+            if fingerprint == last_fingerprint:
+                events.append({"strategy": strategy, "candidate": cid, "verdict": "PENDING",
+                               "reason": "no new broker-confirmed forward results since the last test"})
+                continue
             usable = [t for t in forward_rows if t not in invalid]
             base_trades = [t for t in usable if not blocked_by(t, candidate["base_filters"])]
             candidate_trades = [t for t in usable if not blocked_by(t, candidate["filters"])]
@@ -480,7 +500,7 @@ def forward_cycle(ledger, state_dir, rows, batches, criteria, now):
                                                 "adjusted_alpha": alpha, "verdict": fw["verdict"],
                                                 "delta_expectancy": fw["delta_expectancy"],
                                                 "delta_p_value": fw.get("delta_p_value"),
-                                                "blocked_p_value": fw.get("blocked_p_value")})
+                                                "blocked_p_value": fw.get("blocked_p_value"), "evidence_fingerprint": fingerprint})
                 prior_forward_tests += 1
             events.append({"strategy": strategy, "candidate": cid, **{
                 k: fw[k] for k in ("verdict", "reason", "reasons", "delta_expectancy", "candidate", "baseline",
@@ -529,6 +549,15 @@ def monitor_promoted(ledger, state_dir, rows, batches, criteria):
         if not candidate or since is None:
             continue
         forward_rows, invalid, duplicates = _forward_trade_rows(batches, rows, strategy, candidate["expiry"], since)
+        fingerprint = _trade_evidence_fingerprint(forward_rows, invalid, duplicates)
+        last_fingerprint = next((record["payload"].get("evidence_fingerprint") for record in reversed(ledger.records("overlay_event"))
+                                 if record["payload"].get("strategy") == strategy and
+                                 record["payload"].get("candidate_id") == cid and
+                                 record["payload"].get("event") == "monitor_tested"), None)
+        if fingerprint == last_fingerprint:
+            events.append({"strategy": strategy, "candidate": cid, "verdict": "MONITORING",
+                           "reason": "no new broker-confirmed settled trades since the last monitor check"})
+            continue
         usable = [t for t in forward_rows if t not in invalid]
         without = [t for t in usable if not blocked_by(t, candidate["base_filters"])]
         with_filter = [t for t in usable if not blocked_by(t, candidate["filters"])]
@@ -550,7 +579,8 @@ def monitor_promoted(ledger, state_dir, rows, batches, criteria):
                          p_value=round(p_value, 5), adjusted_alpha=alpha)
             ledger.append("overlay_event", {"event": "monitor_tested", "strategy": strategy, "candidate_id": cid,
                                             "adjusted_alpha": alpha, "delta_expectancy": round(delta, 4),
-                                            "delta_ci95": [round(lo, 4), round(hi, 4)], "p_value": round(p_value, 5)})
+                                            "delta_ci95": [round(lo, 4), round(hi, 4)], "p_value": round(p_value, 5),
+                                            "evidence_fingerprint": fingerprint})
             if hi < 0 and p_value > 1 - alpha:
                 reason = f"broker-confirmed net expectancy deteriorated ({delta:+.3f}, CI [{lo:+.3f},{hi:+.3f}])"
                 ledger.append("overlay_event", {"event": "rolled_back", "strategy": strategy, "candidate_id": cid, "why": reason})
