@@ -97,7 +97,7 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 - [x] Show actual broker-confirmed results separately from shadow and historical replay results.
 - [x] Show strategy, asset, regular/OTC market, direction, UTC hour, regime, expiry, realised net per stake, and actual net P/L breakdowns.
 - [x] Show aggregate last-scan rejection reasons, bounded per-asset accepted/rejected decisions for the most recent scan, and historical replay signal-rejection diagnostics.
-- [ ] Persist the full per-signal decision history across scanner restarts and learning cycles.
+- [x] Persist deduplicated per-asset decision history in versioned daily journal shards, restore/merge it across restarts, and include recent decisions and rejection reasons in learning reports.
 - [x] Show data-quality failures, journal link coverage, mismatches, missing net values, duplicate IDs, last-known open/unknown orders, and learning status with freshness warnings.
 - [x] Preserve the hash-chained audit trail for candidate tests, forward tests, promotion, monitoring and rollback.
 - [ ] Obtain green CI on the final Phase 8 head and review before owner approval.
