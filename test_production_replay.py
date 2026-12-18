@@ -47,8 +47,9 @@ class ProductionReplayTests(unittest.TestCase):
         assets = {"EURUSD": candles(), "EURUSD-OTC": candles(start=1_700_100_000)}
         data = SimpleNamespace(candles=assets)
         calls = []
-        def fake_replay(strategy, asset, rows, expiries):
+        def fake_replay(strategy, asset, rows, expiries, diagnostics):
             calls.append((strategy, asset, tuple(expiries)))
+            diagnostics.update({"signals_emitted": 1, "no_signal": 0, "rejections": {}})
             return [{"strategy": strategy, "asset": asset, "ts": rows[0]["from"] + 60,
                      "direction": "call", "regime": "trend", "shadow": {2: {"result": "win", "end_ts": rows[0]["from"] + 180}}}]
         def fake_observations(signals, expiries, exposure):
