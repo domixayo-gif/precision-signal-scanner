@@ -118,6 +118,7 @@ class SignalJournal:
                     self.by_order[str(merged["trade"]["order_id"])] = merged
             if changed:
                 completed, pending = [], {}
+                self._hourly = {}
                 for jid, row in indexed.items():
                     self._keys[(row.get("strategy"), row.get("asset"), row.get("candle_time"))] = jid
                     try:
@@ -127,7 +128,7 @@ class SignalJournal:
                     ts = int(row.get("ts") or 0)
                     if ts:
                         bucket = (row.get("strategy"), ts // 3600)
-                        self._hourly[bucket] = max(self._hourly.get(bucket, 0), 1)
+                        self._hourly[bucket] = self._hourly.get(bucket, 0) + 1
                     shadows = row.get("shadow") or {}
                     is_complete = bool(shadows) and all(
                         (v in ("win", "loss", "draw", "unknown")) or
@@ -157,7 +158,7 @@ class SignalJournal:
 
     def save(self):
         with self._lock:
-            data = self.snapshot()
+            data = json.loads(json.dumps(self.snapshot()))
             revision = self._revision
         os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
         tmp = self.path + ".tmp"
