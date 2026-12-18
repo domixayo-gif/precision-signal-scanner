@@ -58,6 +58,17 @@ class ProductionBacktestTimingTests(unittest.TestCase):
         self.assertEqual(signal["shadow"][2]["result"],
                          "win" if exit_candle["close"] > rows[301]["open"] else "loss")
 
+    def test_replay_diagnostics_count_rejected_signal_reasons(self):
+        rows = make_candles()
+        diagnostics = {}
+        with mock.patch.object(backtest, "_evaluate", return_value=(None, "trend filter rejected")):
+            signals = backtest.replay("E", "EURUSD", rows, expiries=(2,), start_index=300, end_index=304,
+                                      diagnostics=diagnostics)
+        self.assertEqual(signals, [])
+        self.assertEqual(diagnostics["no_signal"], 4)
+        self.assertEqual(diagnostics["rejections"]["trend filter rejected"], 4)
+        self.assertEqual(diagnostics["signals_emitted"], 0)
+
     def test_exposure_limits_one_per_asset_and_three_open(self):
         base = 1_700_000_000
         signals = [
