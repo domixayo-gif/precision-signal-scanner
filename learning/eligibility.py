@@ -81,7 +81,7 @@ def evaluate_strategy(trades, payout=0.83, criteria=None, duplicate_orders=0, ma
         reasons = ["broker-confirmed results meet a failure threshold; owner review required before reuse"]
     elif (total["n"] >= MIN_ELIGIBLE_TRADES and data_quality and stable_groups and
           total["expectancy"] is not None and total["expectancy"] >= criteria.min_expectancy and
-          total["profit_factor"] not in (None, "infinite") and total["profit_factor"] >= criteria.min_profit_factor and
+          total["profit_factor"] is not None and (total["profit_factor"] == "infinite" or total["profit_factor"] >= criteria.min_profit_factor) and
           total["wilson_low"] > be and total["max_drawdown"] <= criteria.max_drawdown_units):
         status = "eligible"
         reasons = ["all broker-evidence, sample-size, expectancy, profit-factor, confidence, drawdown and stability gates passed"]
