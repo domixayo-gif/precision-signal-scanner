@@ -4,6 +4,7 @@ Completed and pending rows are both persisted locally and in daily bot-state sha
 allows a restart to restore signal-to-order mappings and prevents an accepted trade from
 becoming untraceable merely because its shadow candles had not all closed yet.
 """
+import hashlib
 import json
 import os
 import threading
@@ -13,6 +14,7 @@ from expiry_policy import SHADOW_EXPIRIES
 from order_expiry import calculate_raw_expiry
 
 UNKNOWN_AFTER_SECONDS = 180
+MAX_DECISION_ROWS = 5000
 
 
 def shadow_result(direction, entry_price, exit_price):
@@ -33,6 +35,8 @@ class SignalJournal:
         self._lock = threading.RLock()
         self.rows = []
         self.pending = {}
+        self.decisions = []
+        self._decision_ids = set()
         self.by_order = {}
         self.dirty = False
         self._revision = 0
@@ -68,6 +72,8 @@ class SignalJournal:
             with open(self.path, encoding="utf-8") as handle:
                 data = json.load(handle)
             self.rows = list(data.get("rows", []))[-self.max_rows:]
+            self.decisions = list(data.get("decisions", []))[-MAX_DECISION_ROWS:]
+            self._decision_ids = {str(d.get("id")) for d in self.decisions if d.get("id")}
             for row in self.rows:
                 self._index_row(row)
             for row in list(data.get("pending", []))[-self.max_rows:]:
@@ -75,7 +81,8 @@ class SignalJournal:
                 if jid and jid not in self._keys.values():
                     self._index_row(row, pending=True)
         except (OSError, ValueError, AttributeError):
-            self.rows, self.pending = [], {}
+            self.rows, self.pending, self.decisions = [], {}, []
+            self._decision_ids = set()
             self.by_order, self._keys, self._hourly = {}, {}, {}
 
     @staticmethod
@@ -170,7 +177,10 @@ class SignalJournal:
                     return time.strftime("%Y-%m-%d", time.gmtime(row.get("ts", 0))) == day
                 completed = [r for r in completed if on_day(r)]
                 pending = [r for r in pending if on_day(r)]
-            return json.loads(json.dumps({"schema": 2, "rows": completed, "pending": pending}))
+            decisions = list(self.decisions)
+            if day:
+                decisions = [d for d in decisions if time.strftime("%Y-%m-%d", time.gmtime(d.get("ts", 0))) == day]
+            return json.loads(json.dumps({"schema": 3, "rows": completed, "pending": pending, "decisions": decisions}))
 
     def save(self):
         with self._lock:
@@ -184,6 +194,24 @@ class SignalJournal:
         with self._lock:
             if self._revision == revision:
                 self.dirty = False
+
+    def record_decision(self, decision):
+        """Persist a bounded, deduplicated per-asset scan acceptance/rejection event."""
+        item = dict(decision or {})
+        item["ts"] = int(item.get("ts") or self.clock())
+        identity = {k: item.get(k) for k in ("ts", "strategy", "asset", "status", "reason", "direction", "candle_time")}
+        did = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:24]
+        item["id"] = did
+        with self._lock:
+            if did in self._decision_ids:
+                return False
+            self.decisions.append(item)
+            self._decision_ids.add(did)
+            if len(self.decisions) > MAX_DECISION_ROWS:
+                self.decisions = sorted(self.decisions, key=lambda d: int(d.get("ts") or 0))[-MAX_DECISION_ROWS:]
+                self._decision_ids = {str(d.get("id")) for d in self.decisions if d.get("id")}
+            self._mark_dirty()
+            return True
 
     def record_signal(self, signal, conditions, decision, confidence, entry_price, analysis_timeframe, now=None, force=False):
         """Register a signal immediately, before any order can depend on it."""
