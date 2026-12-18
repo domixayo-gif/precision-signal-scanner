@@ -244,8 +244,22 @@ def persist_signal_before_order(signal):
                 if store is None:
                     JOURNAL._mark_dirty()
                     return False
+                loader = getattr(store, "load_with_version", None)
+                if callable(loader):
+                    remote, version = loader()
+                    versioned = True
+                else:
+                    remote, version, versioned = store.load(), None, False
+                JOURNAL.merge_remote(remote)
+                if JOURNAL.get_row(jid) is None:
+                    JOURNAL._mark_dirty()
+                    return False
+                JOURNAL.save()
                 snap = JOURNAL.snapshot(day)
-                store.save(snap)
+                if versioned:
+                    store.save(snap, expected_sha=version)
+                else:
+                    store.save(snap)
             return True
     except Exception as exc:
         with JOURNAL._lock:
