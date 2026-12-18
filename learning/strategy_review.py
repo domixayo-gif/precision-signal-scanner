@@ -676,6 +676,8 @@ def write_cycle_report(state_dir, ledger, reviewed, forward, monitored, now, eli
             scan = last.get("last_scan") or {}
             for reason, count in list((scan.get("top_rejections") or {}).items())[:8]:
                 lines.append(f"  - Last-known scan rejection: {reason}: {count}")
+            for decision in list(scan.get("decisions") or [])[:30]:
+                lines.append(f"  - Last-scan decision: {decision.get('status')} — {decision.get('asset')} {str(decision.get('direction') or '').upper()} ({decision.get('strategy')}); reason: {decision.get('reason') or 'none'}; regime: {decision.get('regime') or 'unknown'}.")
         for dimension in ("strategy", "asset", "market_type", "direction", "hour_utc", "regime", "expiry_minutes"):
             groups = observability_report["breakdowns"].get(dimension) or {}
             if groups:
