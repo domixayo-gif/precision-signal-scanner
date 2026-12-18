@@ -1401,8 +1401,8 @@ def _reconcile_unknown_order(client, result_queue, reserved_key, ctx, requested_
         return
     DAILY.record_assumed_loss(stake)
     BATCH.record_unverified(ctx.get("batch_key"))   # acceptance unknown: counted as a full loss and against the cap
-    with STATE_LOCK:
-        TRADE_EXPOSURE.complete(reserved_key)
+    # Keep the asset reservation until the requested expiry plus grace has elapsed.
+    # The broker may have accepted the order even when neither response nor history is available yet.
     LAST_ORDER_STATUS = f"UNTRACKED: {display_asset(asset)} {direction.upper()} — acceptance unknown, nothing found in broker history"
     logging.error("UNTRACKED ORDER REQUEST asset=%s direction=%s: no reply and no unambiguous match in broker history.", asset, direction)
     telegram_send(f"⚠️ ORDER UNKNOWN\n{display_asset(asset)} {direction.upper()}: no broker reply and no unambiguous matching trade in broker history. It is NOT in the P/L. Check the practice account manually.")
