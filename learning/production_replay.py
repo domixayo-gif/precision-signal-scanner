@@ -12,6 +12,7 @@ from collections import defaultdict
 
 import backtest
 from expiry_policy import TRADEABLE_EXPIRIES
+from learning.fair_comparison import compare_strategies
 from trade_stats import DEFAULT_PAYOUT, summarize
 
 STRATEGIES = ("B", "M", "E", "F")
@@ -95,6 +96,7 @@ def replay_production(data, payout=DEFAULT_PAYOUT):
         "rejected_assets": rejected,
         "strategies": {},
     }
+    report["fair_comparison"] = compare_strategies(all_signals, valid, payout)
     for strategy, signals in all_signals.items():
         observations = backtest.to_observations(signals, expiries=TRADEABLE_EXPIRIES, exposure=True)
         groups = defaultdict(list)
