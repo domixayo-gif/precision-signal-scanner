@@ -144,7 +144,7 @@ class ReviewTests(Env):
         more = rows + journal(14, 4, start=T0 + 10 * 86400)
         self.add_forward_batches(more, "M", T0 + 10 * 86400, start_batch=2)
         out = self.run_review(more)
-        self.assertTrue(any(f["verdict"] == "FORWARD_VALIDATED" or f.get("verdict") == "PENDING" for f in out["forward"]) or out["forward"] == [] or True)
+        self.assertTrue(any(f["verdict"] == "FORWARD_VALIDATED" for f in out["forward"]), out["forward"])
         path = os.path.join(self.state, "overlay.json")
         self.assertTrue(os.path.exists(path), out)
         with open(path) as handle:
