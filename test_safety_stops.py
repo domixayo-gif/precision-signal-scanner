@@ -20,7 +20,11 @@ class SafetyStopTests(unittest.TestCase):
     def setUp(self):
         for p in (mock.patch.object(scanner, "telegram_send", lambda *a, **k: True),
                   mock.patch.object(scanner, "persist_auto_mode", lambda enabled: True),
-                  mock.patch.object(scanner, "send_session_report_if_ready", lambda: False)):
+                  mock.patch.object(scanner, "send_session_report_if_ready", lambda: False),
+                  mock.patch.object(scanner, "GITHUB_TOKEN", ""),
+                  mock.patch.object(scanner, "GITHUB_REPOSITORY", ""),
+                  mock.patch.object(scanner, "JOURNAL_REMOTE_READY", True),
+                  mock.patch.object(scanner, "JOURNAL_REMOTE_LOAD_ERROR", "")):
             p.start(); self.addCleanup(p.stop)
         scanner.AUTO_MODE = False
         scanner.AUTO_START_REQUESTED = False
