@@ -34,14 +34,14 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 - [ ] Obtain a green CI run for the final PR head, review the diff, and merge only with owner approval.
 
 ### Phase 2 — complete and durable data capture
-- [ ] Ensure every accepted broker order has a non-empty, durable journal ID before execution.
-- [ ] Persist pending journal rows as well as completed shadow rows, so a restart cannot lose the signal-to-order link.
-- [ ] Rebuild pending order mappings after restart and reconcile them against batch state.
+- [x] Ensure every accepted broker order has a non-empty, durable journal ID before execution.
+- [x] Persist pending journal rows as well as completed shadow rows, so a restart cannot lose the signal-to-order link.
+- [x] Rebuild pending order mappings after restart.\n- [ ] Reconcile restored pending order mappings against batch state.
 - [ ] Make journal shards idempotent and safe under concurrent scanner/learning writes.
 - [ ] Reconcile every settled batch trade to exactly one broker order and one signal record where available.
 - [ ] Quarantine incomplete or conflicting records; never silently treat missing data as a loss or a win.
 - [ ] Add data-quality gates and visible coverage percentages to reports.
-- [ ] Add tests for restart, delayed settlement, duplicate writes, partial journal publication, and missing journal IDs.
+- [ ] Add tests for delayed settlement, duplicate writes, partial journal publication, and end-to-end missing-journal recovery (restart, pending rows, forced IDs and fail-closed order tests are now present).
 
 ### Phase 3 — strategy-specific historical replay
 - [ ] Build a replay adapter for each executable strategy (B, M, E, F) using the exact production entry rules.
