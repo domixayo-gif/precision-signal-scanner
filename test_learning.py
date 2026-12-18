@@ -172,6 +172,18 @@ class EvaluationTests(unittest.TestCase):
 
 
 class StoreTests(unittest.TestCase):
+    def test_pending_journal_rows_preserve_settled_broker_trade(self):
+        s = SignalStore(":memory:")
+        snap = {"rows": [], "pending": [{"id": "pending-1", "strategy": "E", "asset": "EURUSD",
+                 "direction": "put", "ts": T0, "shadow": {"2": {"target_ts": T0 + 120, "result": None}},
+                 "trade": {"order_id": "broker-77", "expiry": 2, "stake": 1.0, "outcome": "LOSS", "net": -1.0}}]}
+        self.assertEqual(s.ingest_journal(snap), 1)
+        summary = s.broker_summary("E")
+        self.assertEqual(summary["n"], 1)
+        self.assertEqual((summary["wins"], summary["losses"], summary["net"]), (0, 1, -1.0))
+        self.assertEqual(s.observations(strategy="E", source="live_journal"), [])
+        s.close()
+
     def test_memory_survives_restart_and_mirror_rebuild(self):
         with tempfile.TemporaryDirectory() as d:
             db = os.path.join(d, "s.db")
@@ -190,7 +202,7 @@ class StoreTests(unittest.TestCase):
 
 
 class FamilyTests(unittest.TestCase):
-    def test_default_params_reproduce_live_strategy_e(self):
+    def test_default_params_are_the_separate_zscore_research_family(self):
         import zscore_strategy
         d = family.DEFAULT_PARAMS
         self.assertEqual((d["lookback"], d["z_threshold"], d["expiry"]), (zscore_strategy.LOOKBACK, zscore_strategy.Z_THRESHOLD,
