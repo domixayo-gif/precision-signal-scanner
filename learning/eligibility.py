@@ -3,10 +3,12 @@ import json
 import os
 from collections import defaultdict
 
+from learning import stats
 from trade_stats import breakeven_win_rate, wilson_interval
 
 STRATEGIES = ("B", "M", "E", "F")
 MIN_ELIGIBLE_TRADES = 200
+MIN_ELIGIBLE_DAYS = 10
 MIN_GROUP_TRADES = 30
 MIN_ASSETS = 3
 MIN_SESSIONS = 2
@@ -49,13 +51,26 @@ def _group_summary(trades, key_fn):
     return {name: _summary(rows) for name, rows in sorted(groups.items())}
 
 
-def evaluate_strategy(trades, payout=0.83, criteria=None, duplicate_orders=0, manual_status=None):
-    """Determine eligibility from settled broker P/L plus cross-asset/session/regime stability."""
+def _daily(trades):
+    days = defaultdict(lambda: [0.0, 0])
+    for trade in trades:
+        if trade.get("profit") is None:
+            continue
+        ts = int(trade.get("signal_ts") or trade.get("ts") or 0)
+        day = __import__("time").strftime("%Y-%m-%d", __import__("time").gmtime(ts))
+        days[day][0] += float(trade["profit"])
+        days[day][1] += 1
+    return {day: tuple(values) for day, values in days.items()}
+
+
+def evaluate_strategy(trades, payout=0.83, criteria=None, duplicate_orders=0, manual_status=None,
+                      incumbent_trades=None, is_incumbent=False):
+    """Determine eligibility from settled broker P/L, statistical edge and cross-market stability."""
     from learning.criteria import Criteria
     criteria = criteria or Criteria(payout=payout)
     rows = [t for t in trades if t.get("result") in ("win", "loss", "draw")]
     total = _summary(rows)
-    linked = sum(t.get("link_status") == "linked" and bool(t.get("journal_id")) for t in rows)
+    linked = sum(t.get("link_status") == "linked" and bool(t.get("journal_id")) and bool(t.get("order_id")) for t in rows)
     journal_mismatches = sum(bool(t.get("journal_result_mismatch")) for t in rows)
     missing_profit = sum(t.get("profit") is None for t in rows)
     assets = _group_summary(rows, lambda t: t.get("asset") or "unknown")
@@ -69,7 +84,26 @@ def evaluate_strategy(trades, payout=0.83, criteria=None, duplicate_orders=0, ma
                      all(v["expectancy"] is not None and v["expectancy"] > 0
                          for group in (qualifying_assets, qualifying_sessions, qualifying_regimes) for v in group))
     be = breakeven_win_rate(criteria.payout)
+    daily = _daily(rows)
+    days = len(daily)
     data_quality = (bool(rows) and linked == len(rows) and not journal_mismatches and not missing_profit and not duplicate_orders)
+    no_trade_delta, no_trade_p, no_trade_lo, no_trade_hi = stats.day_block_bootstrap_delta(daily, {})
+    incumbent_comparison = None
+    if is_incumbent:
+        incumbent_comparison = {"status": "incumbent", "common_days": days, "delta_expectancy": 0.0}
+    elif incumbent_trades is not None:
+        incumbent_daily = _daily(incumbent_trades)
+        common_days = sorted(set(daily) & set(incumbent_daily))
+        if len(common_days) >= 5:
+            delta, p_value, lo, hi = stats.day_block_bootstrap_delta(
+                {d: daily[d] for d in common_days}, {d: incumbent_daily[d] for d in common_days},
+                resamples=2000, seed=43)
+            incumbent_comparison = {"status": "comparable", "common_days": len(common_days),
+                                    "delta_expectancy": round(delta, 4), "p_value": round(p_value, 5),
+                                    "ci95": [round(lo, 4), round(hi, 4)]}
+        else:
+            incumbent_comparison = {"status": "insufficient_common_days", "common_days": len(common_days)}
+    reasons = []
     if manual_status == "retired":
         status = "retired"
         reasons = ["retired by explicit owner decision"]
@@ -79,32 +113,43 @@ def evaluate_strategy(trades, payout=0.83, criteria=None, duplicate_orders=0, ma
             total["max_drawdown"] > criteria.max_drawdown_units * 2):
         status = "suspended"
         reasons = ["broker-confirmed results meet a failure threshold; owner review required before reuse"]
-    elif (total["n"] >= MIN_ELIGIBLE_TRADES and data_quality and stable_groups and
-          total["expectancy"] is not None and total["expectancy"] >= criteria.min_expectancy and
-          total["profit_factor"] is not None and (total["profit_factor"] == "infinite" or total["profit_factor"] >= criteria.min_profit_factor) and
-          total["wilson_low"] > be and total["max_drawdown"] <= criteria.max_drawdown_units):
-        status = "eligible"
-        reasons = ["all broker-evidence, sample-size, expectancy, profit-factor, confidence, drawdown and stability gates passed"]
-    elif total["n"]:
-        status = "forward_testing"
-        reasons = []
-        if total["n"] < MIN_ELIGIBLE_TRADES:
-            reasons.append(f"{total['n']} settled trades; need at least {MIN_ELIGIBLE_TRADES}")
-        if not data_quality:
-            reasons.append("broker/journal link or realised-net data quality is incomplete")
-        if not stable_groups:
-            reasons.append("not yet stable across enough assets, UTC sessions and market regimes")
-        if total["expectancy"] is None or total["expectancy"] < criteria.min_expectancy:
-            reasons.append("realised net expectancy has not reached the required threshold")
-        if total["profit_factor"] in (None, "infinite") or (isinstance(total["profit_factor"], (int, float)) and total["profit_factor"] < criteria.min_profit_factor):
-            reasons.append("profit factor has not reached the required threshold")
-        if total["wilson_low"] <= be:
-            reasons.append("win-rate confidence lower bound has not cleared break-even")
-        if total["max_drawdown"] > criteria.max_drawdown_units:
-            reasons.append("drawdown exceeds the eligibility threshold")
     else:
-        status = "research_only"
-        reasons = ["no settled broker-confirmed trades"]
+        comparison_ok = (is_incumbent or (incumbent_comparison is not None and
+                           incumbent_comparison.get("status") == "comparable" and
+                           incumbent_comparison["ci95"][0] > -0.03))
+        eligible = (total["n"] >= MIN_ELIGIBLE_TRADES and days >= MIN_ELIGIBLE_DAYS and data_quality and stable_groups and
+                    total["expectancy"] is not None and total["expectancy"] >= criteria.min_expectancy and
+                    total["profit_factor"] is not None and (total["profit_factor"] == "infinite" or total["profit_factor"] >= criteria.min_profit_factor) and
+                    total["wilson_low"] > be and total["max_drawdown"] <= criteria.max_drawdown_units and
+                    no_trade_lo > 0 and no_trade_p < 0.05 and comparison_ok)
+        if eligible:
+            status = "eligible"
+            reasons = ["broker evidence, sample size, multi-day coverage, positive net expectancy versus no-trade, confidence, drawdown, stability and incumbent-comparison gates passed; owner review still required"]
+        elif total["n"]:
+            status = "forward_testing"
+            if total["n"] < MIN_ELIGIBLE_TRADES:
+                reasons.append(f"{total['n']} settled trades; need at least {MIN_ELIGIBLE_TRADES}")
+            if days < MIN_ELIGIBLE_DAYS:
+                reasons.append(f"only {days} active trade days; need at least {MIN_ELIGIBLE_DAYS}")
+            if not data_quality:
+                reasons.append("broker/journal link or realised-net data quality is incomplete")
+            if not stable_groups:
+                reasons.append("not yet stable across enough assets, UTC sessions and market regimes")
+            if total["expectancy"] is None or total["expectancy"] < criteria.min_expectancy:
+                reasons.append("realised net expectancy has not reached the required threshold")
+            if total["profit_factor"] in (None, "infinite") or (isinstance(total["profit_factor"], (int, float)) and total["profit_factor"] < criteria.min_profit_factor):
+                reasons.append("profit factor has not reached the required threshold")
+            if total["wilson_low"] <= be:
+                reasons.append("win-rate confidence lower bound has not cleared break-even")
+            if total["max_drawdown"] > criteria.max_drawdown_units:
+                reasons.append("drawdown exceeds the eligibility threshold")
+            if no_trade_lo <= 0 or no_trade_p >= 0.05:
+                reasons.append("net expectancy has not cleared the no-trade baseline with statistical confidence")
+            if not comparison_ok:
+                reasons.append("insufficient or inconclusive same-day comparison with the incumbent")
+        else:
+            status = "research_only"
+            reasons = ["no settled broker-confirmed trades"]
     return {"status": status, "reasons": reasons, "summary": total,
             "data_quality": {"linked": linked, "total": len(rows), "link_coverage": linked / len(rows) if rows else 0.0,
                              "journal_result_mismatches": journal_mismatches, "missing_realised_net": missing_profit,
@@ -112,36 +157,34 @@ def evaluate_strategy(trades, payout=0.83, criteria=None, duplicate_orders=0, ma
             "stability": {"assets": assets, "sessions_utc": sessions, "regimes": regimes,
                           "qualifying_asset_groups": len(qualifying_assets),
                           "qualifying_session_groups": len(qualifying_sessions),
-                          "qualifying_regime_groups": len(qualifying_regimes), "stable": stable_groups},
-            "no_trade_baseline_expectancy": 0.0}
+                          "qualifying_regime_groups": len(qualifying_regimes), "active_trade_days": days,
+                          "stable": stable_groups},
+            "no_trade_baseline": {"expectancy": 0.0, "delta_expectancy": round(no_trade_delta, 4),
+                                  "p_value": round(no_trade_p, 5), "ci95": [round(no_trade_lo, 4), round(no_trade_hi, 4)]},
+            "incumbent_comparison": incumbent_comparison, "no_trade_baseline_expectancy": 0.0}
 
 
 def build_eligibility_report(batches, journal_rows, active_strategy="", criteria=None, manual_statuses=None):
     from learning.broker_evidence import build_executed_evidence
-    evidence = build_executed_evidence(batches, journal_rows)
+    closed_batches = [b for b in (batches or []) if b.get("status") == "closed"]
+    evidence = build_executed_evidence(closed_batches, journal_rows)
     criteria = criteria or __import__("learning.criteria", fromlist=["Criteria"]).Criteria()
     strategies = {}
+    active = str(active_strategy or "").upper()
+    incumbent_rows = [t for t in evidence["trades"] if t["strategy"] == active]
     for strategy in STRATEGIES:
         trades = [t for t in evidence["trades"] if t["strategy"] == strategy]
         manual = (manual_statuses or {}).get(strategy)
         item = evaluate_strategy(trades, criteria=criteria,
-                                 duplicate_orders=len(evidence["duplicate_orders"]), manual_status=manual)
+                                 duplicate_orders=len(evidence["duplicate_orders"]), manual_status=manual,
+                                 incumbent_trades=incumbent_rows if active and strategy != active else None,
+                                 is_incumbent=(strategy == active))
         item["comparison_to_no_trade_expectancy"] = item["summary"]["expectancy"]
         item["active_strategy"] = strategy == str(active_strategy or "").upper()
-        if active_strategy and strategy == str(active_strategy).upper():
-            item["comparison_to_incumbent_expectancy_delta"] = 0.0
-        elif active_strategy:
-            incumbent = next((t for t in evidence["trades"] if t["strategy"] == str(active_strategy).upper()), None)
-            if incumbent is None:
-                item["comparison_to_incumbent_expectancy_delta"] = None
-            else:
-                incumbent_rows = [t for t in evidence["trades"] if t["strategy"] == str(active_strategy).upper()]
-                incumbent_summary = _summary(incumbent_rows)
-                item["comparison_to_incumbent_expectancy_delta"] = (
-                    None if item["summary"]["expectancy"] is None or incumbent_summary["expectancy"] is None
-                    else round(item["summary"]["expectancy"] - incumbent_summary["expectancy"], 4))
-        else:
-            item["comparison_to_incumbent_expectancy_delta"] = None
+        comparison = item.get("incumbent_comparison") or {}
+        item["comparison_to_incumbent_expectancy_delta"] = (
+            comparison.get("delta_expectancy") if comparison.get("status") == "comparable" else
+            0.0 if comparison.get("status") == "incumbent" else None)
         strategies[strategy] = item
     return {"schema": 1, "active_strategy": str(active_strategy or "").upper() or None,
             "selection_changed": False, "note": "Eligibility is advisory only. No strategy or AUTO setting is changed automatically.",
