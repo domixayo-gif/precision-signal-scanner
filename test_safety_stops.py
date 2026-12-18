@@ -113,7 +113,9 @@ class SafetyStopTests(unittest.TestCase):
         self.assertEqual(batch.status(), "closed")
         self.assertEqual(batch.learning_status_of(1), "dispatched")
         batch.set_learning("reviewed", "validated overlay ready")
-        with mock.patch.object(scanner, "telegram_send", lambda m, *a, **k: sent.append(m) or True), mock.patch.object(scanner, "load_overlay", lambda: None):
+        overlay_store = mock.Mock()
+        overlay_store.load.return_value = None
+        with mock.patch.object(scanner, "telegram_send", lambda m, *a, **k: sent.append(m) or True), mock.patch.object(scanner, "load_overlay", lambda: None), mock.patch.object(scanner, "_remote_store", lambda path: overlay_store):
             scanner.batch_housekeeping()            # only now may AUTO advance
         self.assertEqual(batch.number(), 2)
         self.assertEqual(batch.summary()["accepted"], 0)
