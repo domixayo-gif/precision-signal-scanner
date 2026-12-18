@@ -32,6 +32,7 @@ def _split_one(signals, expiry, start_ts, end_ts):
     accepted = backtest.apply_exposure(signals, expiry)
     buckets = {"train": [], "validation": [], "holdout": []}
     active_days = {"train": set(), "validation": set(), "holdout": set()}
+    regimes = {name: defaultdict(list) for name in ("train", "validation", "holdout")}
     intervals = {"train": (start_ts, train_end), "validation": (train_end, validation_end),
                  "holdout": (validation_end, end_ts)}
     purged = 0
@@ -52,6 +53,7 @@ def _split_one(signals, expiry, start_ts, end_ts):
             purged += 1
         else:
             buckets[bucket].append(result)
+            regimes[bucket][str(signal.get("regime") or "unknown")].append(result)
             active_days[bucket].add(stamp // 86400)
     coverage = {}
     for name, (lo, hi) in intervals.items():
@@ -60,6 +62,7 @@ def _split_one(signals, expiry, start_ts, end_ts):
         coverage[name] = {"calendar_days": total_days, "active_trade_days": active,
                           "no_trade_days": max(0, total_days - active)}
     return {"train": buckets["train"], "validation": buckets["validation"], "holdout": buckets["holdout"],
+            "by_regime": {name: {regime: results for regime, results in values.items()} for name, values in regimes.items()},
             "coverage": coverage, "purged_boundary_or_range": purged,
             "boundaries": {"start_ts": start_ts, "train_end_ts": train_end,
                            "validation_end_ts": validation_end, "end_ts": end_ts}}
@@ -87,6 +90,10 @@ def compare_strategies(all_signals, asset_metadata, payout=DEFAULT_PAYOUT):
                 }
                 holdout = split["holdout"]
                 per_expiry[str(expiry)]["holdout_luck"] = stats.luck_assessment(holdout, payout, n_tests=test_count)
+                per_expiry[str(expiry)]["by_regime"] = {
+                    name: {regime: summarize(values, payout) for regime, values in groups.items()}
+                    for name, groups in split["by_regime"].items()
+                }
                 per_expiry[str(expiry)]["coverage"] = split["coverage"]
                 per_expiry[str(expiry)]["purged_boundary_or_range"] = split["purged_boundary_or_range"]
                 per_expiry[str(expiry)]["boundaries"] = split["boundaries"]
