@@ -14,8 +14,9 @@ Pipeline (every step is recorded in the hash-chained ledger):
      stake, the batch limits, the account, the expiry or the strategy's entry rules.
 If anything fails or evidence is thin, the existing strategy is kept unchanged.
 
-Limitations are written into every review: journal signals are capped per hour and are not exposure-limited, outcomes are the
-broker-timestamp rule applied to closed candles, and OTC prices are synthetic.
+Limitations are written into every review: journal signals are capped per hour and are not exposure-limited; historical
+candidate research uses shadow outcomes, but forward promotion and rollback require broker-confirmed settled PRACTICE trades
+from closed batch archives with a valid signal-journal link. OTC prices are synthetic.
 """
 import glob
 import hashlib
@@ -46,7 +47,7 @@ RETEST_GROWTH = 1.3
 SETTLED_WIN, SETTLED_LOSS, SETTLED_DRAW = "won", "lost", "draw"
 LIMITATIONS = ("Journal signals are capped per hour and are not limited by the 3-open/1-per-asset exposure rule.",
                "Outcomes use the broker expiry-timestamp rule on closed candles; OTC prices are broker-synthetic.",
-               "Forward evidence is later PRACTICE scanner signals with measured outcomes, not extra orders.")
+               "Forward promotion/rollback uses broker-confirmed settled PRACTICE batch trades with verified journal links; shadow results are research-only.")
 
 
 # ---------------------------------------------------------------- loading
@@ -262,29 +263,67 @@ def backtest(base_obs, cand_obs, param, criteria, prior_tests, resamples=1500):
             "verdict": "BACKTEST_VALIDATED" if not failed else "REJECTED"}
 
 
-def forward_check(base_obs, cand_obs, since_ts, criteria):
-    fb = [o for o in base_obs if o["ts"] >= since_ts]
-    fc = [o for o in cand_obs if o["ts"] >= since_ts]
-    sb, sc = (summarize([o["result"] for o in x], criteria.payout) for x in (fb, fc))
-    days = len({o["day"] for o in fc})
-    if sc["n"] < FORWARD_MIN_TRADES or days < FORWARD_MIN_DAYS:
-        return {"verdict": "PENDING", "reason": f"{sc['n']} forward trades over {days} day(s); need {FORWARD_MIN_TRADES} over {FORWARD_MIN_DAYS}",
-                "candidate": sc, "baseline": sb}
-    delta = (sc["expectancy"] or 0) - (sb["expectancy"] or 0)
+def _actual_daily(trades):
+    days = defaultdict(lambda: [0.0, 0])
+    for trade in trades:
+        if trade.get("profit") is None:
+            continue
+        day = time.strftime("%Y-%m-%d", time.gmtime(int(trade.get("signal_ts") or trade.get("ts") or 0)))
+        days[day][0] += float(trade["profit"])
+        days[day][1] += 1
+    return {day: tuple(values) for day, values in days.items()}
+
+
+def _forward_trade_rows(batches, rows, strategy, expiry, since_ts):
+    evidence = build_executed_evidence(batches, rows)
+    all_rows = [t for t in evidence["trades"] if t["strategy"] == strategy and
+                int(t.get("expiry") or 0) == int(expiry) and int(t.get("signal_ts") or 0) >= int(since_ts)]
+    invalid_links = [t for t in all_rows if t.get("link_status") != "linked" or not t.get("order_id") or
+                     t.get("profit") is None or t.get("direction") not in ("call", "put") or not t.get("asset")]
+    return all_rows, invalid_links, evidence["duplicate_orders"]
+
+
+def forward_check_actual(base_trades, candidate_trades, criteria, invalid_links=0, duplicate_orders=0, resamples=1500):
+    """Promotion gate using only exact settled broker net P/L from linked closed-batch trades."""
+    base = summarize_actual(base_trades)
+    candidate = summarize_actual(candidate_trades)
+    days = len({time.strftime("%Y-%m-%d", time.gmtime(int(t.get("signal_ts") or t.get("ts") or 0)))
+                for t in candidate_trades})
+    if invalid_links or duplicate_orders:
+        return {"verdict": "PENDING", "reason": f"broker evidence has {invalid_links} unlinked/incomplete forward trades and {duplicate_orders} duplicate orders; repair reconciliation first",
+                "candidate": candidate, "baseline": base, "invalid_links": invalid_links, "duplicate_orders": duplicate_orders}
+    if not base_trades or not all(t.get("profit") is not None for t in base_trades + candidate_trades):
+        return {"verdict": "PENDING", "reason": "exact broker net P/L is incomplete; no promotion from partial results",
+                "candidate": candidate, "baseline": base}
+    if candidate["n"] < FORWARD_MIN_TRADES or days < FORWARD_MIN_DAYS:
+        return {"verdict": "PENDING", "reason": f"{candidate['n']} broker-confirmed forward trades over {days} day(s); need {FORWARD_MIN_TRADES} over {FORWARD_MIN_DAYS}",
+                "candidate": candidate, "baseline": base, "days": days}
+    delta, p_value, lo, hi = stats.day_block_bootstrap_delta(_actual_daily(candidate_trades), _actual_daily(base_trades),
+                                                             resamples, seed=29)
+    candidate_ids = {str(t["order_id"]) for t in candidate_trades}
+    blocked = [t for t in base_trades if str(t["order_id"]) not in candidate_ids]
+    blocked_summary = summarize_actual(blocked)
+    blocked_delta, blocked_p, blocked_lo, blocked_hi = stats.day_block_bootstrap_delta(
+        {}, _actual_daily(blocked), resamples, seed=31)
+    retention = candidate["n"] / max(1, base["n"])
     reasons = []
-    if delta < experiments.MARGIN:
-        reasons.append(f"forward gain {delta:+.3f} is below the {experiments.MARGIN} margin")
-    if sc["wilson_high"] < sc["breakeven"]:
-        reasons.append("forward win-rate upper bound is below break-even")
-    rem = removed_group_test(fb, fc, criteria.payout)
-    if rem["n"] < MIN_REMOVED or rem["p_loses"] >= 0.05:
-        reasons.append(f"the blocked forward signals did not lose significantly (n={rem['n']}, p={rem['p_loses']})")
-    info = {"delta_expectancy": round(delta, 4), "candidate": sc, "baseline": sb, "blocked": rem}
-    if reasons and sc["n"] >= 4 * FORWARD_MIN_TRADES:
+    if candidate["expectancy"] is None or candidate["expectancy"] <= 0:
+        reasons.append("candidate's exact broker net expectancy is not positive")
+    if delta < experiments.MARGIN or lo <= 0 or p_value >= 0.05:
+        reasons.append(f"candidate's broker-net improvement is not statistically clear (delta {delta:+.3f}, CI [{lo:+.3f},{hi:+.3f}], p={p_value:.4f})")
+    if retention < MIN_TOTAL_RETENTION:
+        reasons.append(f"candidate retains only {retention:.1%} of broker trades")
+    if blocked_summary["n"] < MIN_REMOVED or blocked_summary["expectancy"] is None or blocked_summary["expectancy"] >= 0 or blocked_lo <= 0 or blocked_p >= 0.05:
+        reasons.append(f"blocked broker trades are not proven loss-making (n={blocked_summary['n']}, expectancy={blocked_summary['expectancy']}, p={blocked_p:.4f})")
+    info = {"delta_expectancy": round(delta, 4), "delta_ci95": [round(lo, 4), round(hi, 4)],
+            "delta_p_value": round(p_value, 5), "candidate": candidate, "baseline": base,
+            "blocked": blocked_summary, "blocked_ci_for_negative_net": [round(-blocked_hi, 4), round(-blocked_lo, 4)],
+            "blocked_p_value": round(blocked_p, 5), "retention": round(retention, 4), "days": days}
+    if not reasons:
+        return {"verdict": "FORWARD_VALIDATED", "reasons": [], **info}
+    if base["n"] >= 4 * FORWARD_MIN_TRADES and days >= 8:
         return {"verdict": "REJECTED", "reasons": reasons, **info}
-    if reasons:
-        return {"verdict": "PENDING", "reason": "; ".join(reasons), **info}
-    return {"verdict": "FORWARD_VALIDATED", "reasons": [], **info}
+    return {"verdict": "PENDING", "reason": "; ".join(reasons), **info}
 
 
 # ---------------------------------------------------------------- ledger-derived overlay state
