@@ -18,7 +18,7 @@ This document is the final hand-off checklist. A green unit-test suite is necess
 
 These PRs are stacked. Merge the top of the stack into its parent branch first, then work downward, so the final merge of PR #40 into `main` contains every phase. Merging #40 into `main` before its dependent PRs would leave later work on side branches.
 
-1. PR #39 — test-only alignment for learning-gated batch progression; merge to `main` first (it is independent).
+1. PR #39 — retarget its base to `redesign/phase-1-broker-evidence`, then merge its test-only alignment into that Phase 1 branch. This keeps the test-only change inside the stack and avoids triggering the main scanner workflow before final integration.
 2. PR #48 — merge into the Phase 7 branch used as its base.
 3. PR #47 — after its head branch contains #48, merge into the Phase 6 branch.
 4. PR #46 — after its head branch contains #47/#48, merge into the Phase 5 branch.
@@ -26,7 +26,7 @@ These PRs are stacked. Merge the top of the stack into its parent branch first, 
 6. PR #43 — merge into the Phase 3 branch.
 7. PR #42 — merge into the Phase 2 branch.
 8. PR #41 — merge into the Phase 1 branch.
-9. PR #40 — final merge into `main`; this brings the complete stack onto the default branch and may trigger the scanner workflow.
+9. PR #40 — final merge into `main`; this brings Phase 1–8 plus PR #39's tests onto the default branch and may trigger the scanner workflow.
 
 After each stacked merge, refresh the next parent PR's head SHA and require green CI on that exact updated head before merging it. Use a merge commit (not squash) to preserve the stack ancestry. Never merge a child PR into `main` directly while its base is a phase branch.
 
