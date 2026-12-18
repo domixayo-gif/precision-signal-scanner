@@ -86,6 +86,9 @@ def replay(strategy, asset, candles, expiries=SHADOW_EXPIRIES, start_index=None,
         if nxt is None:
             continue                                      # gap: cannot enter at the next open
         w1 = candles[max(0, i - w1n + 1): i + 1]
+        # Never calculate indicators across a missing 1-minute bar (e.g. weekend/session gaps).
+        if len(w1) != w1n or any(int(w1[j]["from"]) - int(w1[j - 1]["from"]) != 60 for j in range(1, len(w1))):
+            continue
         k = bisect.bisect_right(five_ends, close_ts)      # only 5m candles that have ENDED
         w5 = five[max(0, k - w5n): k] if w5n else []
         signal, _reason = _evaluate(strategy, asset, w1, w5)
