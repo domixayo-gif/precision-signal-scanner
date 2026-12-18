@@ -80,11 +80,15 @@ def replay_production(data, payout=DEFAULT_PAYOUT):
             rejected[asset] = check.get("reason", "invalid source data")
 
     all_signals = {strategy: [] for strategy in STRATEGIES}
+    diagnostics = {strategy: {} for strategy in STRATEGIES}
     for strategy in STRATEGIES:
         for asset, candles in sorted(data.candles.items()):
             if asset not in valid:
                 continue
-            all_signals[strategy].extend(backtest.replay(strategy, asset, candles, expiries=TRADEABLE_EXPIRIES))
+            detail = {}
+            all_signals[strategy].extend(backtest.replay(strategy, asset, candles, expiries=TRADEABLE_EXPIRIES,
+                                                          diagnostics=detail))
+            diagnostics[strategy][asset] = detail
 
     report = {
         "schema": 1,
@@ -94,6 +98,7 @@ def replay_production(data, payout=DEFAULT_PAYOUT):
         "exposure_model": "one open trade per asset and at most three open trades per strategy/expiry",
         "valid_assets": valid,
         "rejected_assets": rejected,
+        "diagnostics": diagnostics,
         "strategies": {},
     }
     report["fair_comparison"] = compare_strategies(all_signals, valid, payout)
