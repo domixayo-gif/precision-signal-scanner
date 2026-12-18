@@ -1,0 +1,83 @@
+import json
+import os
+import tempfile
+import unittest
+
+from learning.eligibility import build_eligibility_report, evaluate_strategy, load_active_strategy
+from learning.criteria import Criteria
+
+
+def make_trades(n=200, result="win"):
+    assets = ("EURUSD", "GBPUSD", "USDJPY")
+    rows = []
+    for i in range(n):
+        hour = 1 if i % 2 else 13
+        regime = "trend" if i % 2 else "range"
+        profit = 0.83 if result == "win" else -1.0 if result == "loss" else 0.0
+        rows.append({"order_id": f"order-{i}", "journal_id": f"journal-{i}", "link_status": "linked",
+                     "journal_result_mismatch": False, "strategy": "E", "asset": assets[i % 3],
+                     "direction": "call", "regime": regime, "hour": hour, "signal_ts": 1_800_000_000 + i * 60,
+                     "result": result, "profit": profit})
+    return rows
+
+
+class StrategyEligibilityTests(unittest.TestCase):
+    def test_no_broker_trades_is_research_only(self):
+        result = evaluate_strategy([])
+        self.assertEqual(result["status"], "research_only")
+        self.assertEqual(result["no_trade_baseline_expectancy"], 0.0)
+
+    def test_200_stable_linked_profitable_broker_trades_can_be_eligible(self):
+        result = evaluate_strategy(make_trades())
+        self.assertEqual(result["status"], "eligible", result["reasons"])
+        self.assertEqual(result["summary"]["n"], 200)
+        self.assertTrue(result["stability"]["stable"])
+        self.assertEqual(result["data_quality"]["link_coverage"], 1.0)
+
+    def test_weak_broker_results_are_suspended(self):
+        result = evaluate_strategy(make_trades(result="loss"))
+        self.assertEqual(result["status"], "suspended")
+
+    def test_missing_journal_link_blocks_eligibility(self):
+        rows = make_trades()
+        rows[0]["link_status"] = "missing_journal_id"
+        rows[0]["journal_id"] = ""
+        result = evaluate_strategy(rows)
+        self.assertEqual(result["status"], "forward_testing")
+        self.assertLess(result["data_quality"]["link_coverage"], 1.0)
+
+    def test_single_asset_session_and_regime_is_not_stable(self):
+        rows = make_trades()
+        for row in rows:
+            row["asset"], row["hour"], row["regime"] = "EURUSD", 1, "trend"
+        result = evaluate_strategy(rows)
+        self.assertEqual(result["status"], "forward_testing")
+        self.assertFalse(result["stability"]["stable"])
+
+    def test_retired_requires_an_explicit_manual_status(self):
+        result = evaluate_strategy(make_trades(), manual_status="retired")
+        self.assertEqual(result["status"], "retired")
+
+    def test_report_compares_to_incumbent_without_changing_selection(self):
+        batch = {"batch": 1, "trades": [{"order_id": "o1", "journal_id": "j1", "state": "won",
+                 "profit": 0.83, "strategy": "E", "asset": "EURUSD", "direction": "call",
+                 "expiry": 2, "regime": "trend", "hour": 10}]}
+        journal = [{"id": "j1", "strategy": "E", "asset": "EURUSD", "direction": "call", "ts": 1_800_000_000,
+                    "regime": "trend", "trade": {"order_id": "o1", "outcome": "WIN", "net": 0.83}}]
+        report = build_eligibility_report([batch], journal, active_strategy="E")
+        self.assertEqual(report["active_strategy"], "E")
+        self.assertTrue(report["strategies"]["E"]["active_strategy"])
+        self.assertFalse(report["selection_changed"])
+
+    def test_active_strategy_is_read_only_and_validated(self):
+        path = os.path.join(tempfile.mkdtemp(), "active_strategy.json")
+        with open(path, "w") as handle:
+            json.dump({"strategy": "e"}, handle)
+        self.assertEqual(load_active_strategy(path), "E")
+        with open(path, "w") as handle:
+            json.dump({"strategy": "LIVE"}, handle)
+        self.assertEqual(load_active_strategy(path), "")
+
+
+if __name__ == "__main__":
+    unittest.main()
