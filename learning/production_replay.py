@@ -70,9 +70,10 @@ def replay_production(data, payout=DEFAULT_PAYOUT):
     """Replay every executable production strategy on identical valid asset histories."""
     valid, rejected = {}, {}
     source_validation = getattr(data, "source_validation", {})
-    for asset, candles in sorted(data.candles.items()):
+    for asset in sorted(set(data.candles) | set(source_validation)):
+        candles = data.candles.get(asset, [])
         check = source_validation.get(asset) or validate_candles(candles)
-        if check.get("valid"):
+        if check.get("valid") and candles:
             valid[asset] = check
         else:
             rejected[asset] = check.get("reason", "invalid source data")
