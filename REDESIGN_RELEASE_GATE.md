@@ -33,7 +33,7 @@ Do not merge a stacked PR before its base PR. Re-check the head SHA and CI on ea
 - All required validation and scanner tests are green on the exact merge commit.
 - scanner.yml can pass its Check scanner step. If it fails, the scanner launch step is skipped.
 - Confirm PRACTICE mode from the broker, not from a saved setting.
-- Confirm the active strategy, AUTO preference, fixed stake, batch limits, open/unknown orders, journal restore, and batch-state persistence from a fresh status heartbeat.
+- Confirm the active strategy, AUTO preference, fixed stake, batch limits, open/unknown orders, journal restore and batch-to-journal reconciliation, and batch-state persistence from a fresh status heartbeat.
 - Confirm there is only one active scanner workflow run.
 - Run the no-order safety tests before allowing any broker order.
 - Do not fetch candle history using a second IQ Option login while the scanner is running; use an offline export or a separately authorised research session.
