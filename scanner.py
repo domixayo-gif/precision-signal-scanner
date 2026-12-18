@@ -2068,13 +2068,11 @@ def publish_journal():
             with JOURNAL_PUBLISH_LOCK:
                 if not JOURNAL.dirty:
                     return
-                JOURNAL.save()
+                day_stores = []
                 for offset in (0, 1):   # today's and yesterday's shard (late results can still arrive)
                     day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - offset * 86400))
-                    store = _remote_store(f"journal/{day}.json")
-                    snap = JOURNAL.snapshot(day)
-                    if store is not None and (snap["rows"] or snap.get("pending")):
-                        store.save(snap)
+                    day_stores.append((day, _remote_store(f"journal/{day}.json")))
+                journal_persistence.publish_shards(JOURNAL, day_stores)
         except Exception as exc:
             with JOURNAL._lock:
                 JOURNAL._mark_dirty()
