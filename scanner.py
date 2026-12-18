@@ -122,6 +122,8 @@ IQ, RUNNING, AUTO_MODE = None, True, False
 TELEGRAM_OFFSET = None
 STATE_LOCK = threading.RLock()
 JOURNAL_PUBLISH_LOCK = threading.RLock()
+JOURNAL_REMOTE_READY = False
+JOURNAL_REMOTE_LOAD_ERROR = ""
 CLIENT_LOCKS_GUARD = threading.Lock()
 CLIENT_LOCKS = {}
 RECONNECT_LOCK = threading.RLock()
@@ -224,6 +226,9 @@ def persist_signal_before_order(signal):
     if not jid:
         return False
     try:
+        if GITHUB_TOKEN and GITHUB_REPOSITORY and (not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR):
+            logging.error("Refusing order: remote signal journal was not restored successfully: %s", JOURNAL_REMOTE_LOAD_ERROR or "load not complete")
+            return False
         with JOURNAL_PUBLISH_LOCK:
             row = JOURNAL.get_row(jid)
             if row is None:
@@ -2060,17 +2065,29 @@ def publish_journal():
 
 
 def load_remote_journal():
-    def worker():
-        try:
-            with JOURNAL_PUBLISH_LOCK:
-                for offset in (0, 1):
-                    day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - offset * 86400))
-                    store = _remote_store(f"journal/{day}.json")
-                    if store is not None:
-                        JOURNAL.merge_remote(store.load())
-        except Exception as exc:
-            logging.warning("Could not load the saved signal journal: %s", exc)
-    threading.Thread(target=worker, daemon=True, name="journal-loader").start()
+    """Synchronously restore today's and yesterday's shards before AUTO can place orders."""
+    global JOURNAL_REMOTE_READY, JOURNAL_REMOTE_LOAD_ERROR
+    if not GITHUB_TOKEN or not GITHUB_REPOSITORY:
+        JOURNAL_REMOTE_READY = True  # local-only development/test mode
+        JOURNAL_REMOTE_LOAD_ERROR = ""
+        return True
+    try:
+        with JOURNAL_PUBLISH_LOCK:
+            for offset in (0, 1):
+                day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - offset * 86400))
+                store = _remote_store(f"journal/{day}.json")
+                if store is None:
+                    raise RuntimeError(f"remote journal store unavailable for {day}")
+                JOURNAL.merge_remote(store.load())
+        JOURNAL_REMOTE_READY = True
+        JOURNAL_REMOTE_LOAD_ERROR = ""
+        logging.info("Signal journal restored from today's and yesterday's bot-state shards.")
+        return True
+    except Exception as exc:
+        JOURNAL_REMOTE_READY = False
+        JOURNAL_REMOTE_LOAD_ERROR = str(exc)
+        logging.error("Could not restore the saved signal journal; AUTO order placement will fail closed: %s", exc)
+        return False
 
 
 def heartbeat():
@@ -2094,7 +2111,9 @@ def main():
     global RUNNING, MANUAL_SCAN_REQUESTED
     load_active_strategy()
     load_auto_mode()
-    load_remote_journal()
+    journal_ready = load_remote_journal()
+    if not journal_ready:
+        telegram_send("⚠️ Saved signal journal could not be restored. AUTO orders are blocked until the journal is available; no untracked orders will be placed.")
     startup_auto_note = "AUTO will resume automatically after PRACTICE verification." if AUTO_START_REQUESTED else "AUTO is OFF; send START AUTO to enable PRACTICE execution."
     telegram_send(f"🚀 IQ OPTION SCANNER STARTING\nSelected strategy: {strategy_label()}\nPRACTICE-only scanner is connecting. {startup_auto_note}\nSend STOP AUTO at any time to stop trading persistently.\nChoose B, M, E, or F at any time; switching turns AUTO OFF.\nManual SCAN MARKET sends signals only and never places trades.\nMax open exposure: 3 trades total, 1 per pair. A broker-confirmed session P/L report is sent when AUTO ends.")
     if BATCH.error:
