@@ -84,8 +84,8 @@ def run_cycle(cfg):
     criteria = _load_criteria(cfg, ledger)
     registry = Registry(cfg.state_dir, ledger)
     if registry.baseline_id() is None:
-        gid = registry.create(family.DEFAULT_PARAMS, None, "genesis: the live Strategy E rule as deployed (never validated)", "genesis_unvalidated")
-        registry.set_baseline(gid, "genesis seed: current live rule, measured but unvalidated")
+        gid = registry.create(family.DEFAULT_PARAMS, None, "genesis: standalone Z-score research baseline; not a live scanner strategy", "genesis_unvalidated")
+        registry.set_baseline(gid, "research-only Z-family seed; not connected to live scanner B/M/E/F")
 
     store = SignalStore(os.path.join(cfg.state_dir, "signals.db"))
     mirror = os.path.join(cfg.state_dir, "signals.jsonl")
@@ -99,7 +99,7 @@ def run_cycle(cfg):
     # ---- forward tests of candidates that already passed the backtest gates ----
     cache = {}
     have_data = bool(data.candles) and span[1] > span[0]
-    out = {"now": now, "ledger_ok": True, "restored_signals": restored, "new_live_signals": live_new, "criteria": criteria.to_dict(),
+    out = {"now": now, "ledger_ok": True, "research_family": family.FAMILY, "research_only": True, "restored_signals": restored, "new_live_signals": live_new, "criteria": criteria.to_dict(),
            "span": list(span), "experiments": [], "forward": [], "changes": []}
     if have_data:
         verdicts = []
