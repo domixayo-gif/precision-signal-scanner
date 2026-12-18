@@ -436,7 +436,7 @@ def review_strategy(ledger, state_dir, batches, rows, strategy, batch_number, cr
                                         "failed_gates": res["failed_gates"], "oos_delta": res["oos_delta_expectancy"],
                                         "batch": batch_number, "rationale": h["rationale"]})
         result["hypotheses"].append(entry)
-    if any(h.get("verdict") == "BACKTEST_VALIDATED" for h in result["hypotheses"]):
+    if any(h.get("verdict") in ("BACKTEST_VALIDATED", "WAITING_FOR_BROKER_FORWARD") for h in result["hypotheses"]):
         result["verdict"] = "candidate_validated_awaiting_forward_test"
     elif not result["hypotheses"]:
         result["note"] = "no recurring loss concentration was statistically clear; the strategy is unchanged"
