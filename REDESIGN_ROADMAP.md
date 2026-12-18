@@ -36,12 +36,12 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 ### Phase 2 — complete and durable data capture
 - [x] Ensure every accepted broker order has a non-empty, durable journal ID before execution.
 - [x] Persist pending journal rows as well as completed shadow rows, so a restart cannot lose the signal-to-order link.
-- [x] Rebuild pending order mappings after restart.\n- [ ] Reconcile restored pending order mappings against batch state.
-- [ ] Make journal shards idempotent and safe under concurrent scanner/learning writes.
+- [x] Rebuild pending order mappings after restart.\n- [x] Restore today's and yesterday's remote journal shards synchronously before AUTO can place orders.\n- [ ] Reconcile restored pending order mappings against batch state.
+- [x] Serialize scanner journal snapshot-and-write operations and publish detached snapshots to prevent stale local writes from overwriting newer rows.\n- [ ] Verify scanner and learning-workflow branch writes under simultaneous cross-process contention.
 - [ ] Reconcile every settled batch trade to exactly one broker order and one signal record where available.
-- [ ] Quarantine incomplete or conflicting records; never silently treat missing data as a loss or a win.
+- [x] Report missing and mismatched journal/order links separately; preserve the broker result as authoritative.\n- [ ] Quarantine conflicting records for manual investigation; never silently treat missing data as a loss or a win.
 - [ ] Add data-quality gates and visible coverage percentages to reports.
-- [ ] Add tests for delayed settlement, duplicate writes, partial journal publication, and end-to-end missing-journal recovery (restart, pending rows, forced IDs and fail-closed order tests are now present).
+- [ ] Add tests for delayed settlement, duplicate writes, partial journal publication, and end-to-end missing-journal recovery (restart, pending rows, forced IDs, synchronous remote restore, concurrent publication and fail-closed order tests are now present).
 
 ### Phase 3 — strategy-specific historical replay
 - [x] Confirm that backtest.py already replays B, M, E and F through the production signal functions.\n- [ ] Add regression tests for replay timing, closed-candle boundaries, expiry pricing and exposure constraints.\n- [ ] Integrate this strategy-specific replay into the learning/promotion workflow instead of relying on the separate Z-score research family.
