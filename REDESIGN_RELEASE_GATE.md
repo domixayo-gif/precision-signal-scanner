@@ -74,6 +74,7 @@ After each stacked merge, refresh the next parent PR's head SHA and require gree
 
 - The saved bot-state heartbeat and batch snapshot previously inspected were stale; they do not prove current runtime health.
 - The bot-state branch had no batches archive directory when inspected, so closed-batch broker learning could not be verified from archived data.
+- The saved active-batch snapshot also contained 9 settled trades without journal IDs; all 9 had broker order IDs, $1 stake, expiry and realised net P/L. Phase 8 now quarantines these settled records from learning/promotion while allowing safe reconciliation; any open/unsettled record missing its journal link or any incomplete/conflicting broker evidence still blocks AUTO.
 - Historical candle data was absent from the saved research report; the optional history download was disabled to avoid a second broker login.
 - Historical replay does not contain observed per-trade broker payout. The default is an 83% assumption; the fair comparison now stress-tests 70–90% scenarios, but actual payout history must be captured before promotion.
 - The recorded Strategy E shadow sample was below break-even and negative in expectancy; it is not proof of a profitable edge.
