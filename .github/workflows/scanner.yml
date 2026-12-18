@@ -6,6 +6,10 @@ on:
     branches: [main]
     paths:
       - "scanner.py"
+      - "supervisor.py"
+      - "test_supervisor.py"
+      - "scanner_health.py"
+      - "test_scanner_health.py"
       - "batch_manager.py"
       - "strategy_overlay.py"
       - "test_batch_manager.py"
