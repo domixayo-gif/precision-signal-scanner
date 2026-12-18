@@ -9,7 +9,7 @@ Pipeline (every step is recorded in the hash-chained ledger):
   4. backtest each on the later, unseen part of the journal (chronological split, 3 folds, day-block bootstrap, trade retention,
      drawdown) against the same strategy's unfiltered signals;
   5. a candidate that passes is only `backtest_validated`; it is PROMOTED only after a forward test on signals that arrived
-     after validation (PRACTICE scanner signals with their measured outcomes), with enough trades and days;
+     after validation using settled broker-confirmed PRACTICE trades from closed batch archives, with complete journal links, enough trades and days;
   6. the promoted overlay is BLOCK-ONLY: it can skip signals (hour/asset/regime/direction) and nothing else. It cannot touch the
      stake, the batch limits, the account, the expiry or the strategy's entry rules.
 If anything fails or evidence is thin, the existing strategy is kept unchanged.
