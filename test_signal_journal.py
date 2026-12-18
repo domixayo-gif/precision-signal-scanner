@@ -51,6 +51,30 @@ class SignalJournalDurabilityTests(unittest.TestCase):
         self.assertIn(jid, restored.pending)
         self.assertIn("order-remote", restored.by_order)
 
+    def test_scan_decisions_are_deduplicated_persisted_and_restored(self):
+        path = os.path.join(tempfile.mkdtemp(), "journal.json")
+        journal = SignalJournal(path, clock=lambda: 1200, expiries=(2,), max_per_hour=0)
+        decision = {"ts": 1200, "strategy": "E", "asset": "EURUSD", "status": "rejected",
+                    "reason": "EMA trend conflict", "direction": "put", "candle_time": 1140}
+        self.assertTrue(journal.record_decision(decision))
+        self.assertFalse(journal.record_decision(decision))
+        shard = journal.snapshot("1970-01-01")
+        self.assertEqual(len(shard["decisions"]), 1)
+        journal.save()
+        restored = SignalJournal(path, clock=lambda: 1200, expiries=(2,), max_per_hour=0)
+        self.assertEqual(restored.snapshot("1970-01-01")["decisions"][0]["reason"], "EMA trend conflict")
+
+    def test_remote_decisions_merge_without_duplicate_ids(self):
+        source = SignalJournal(os.path.join(tempfile.mkdtemp(), "source.json"), expiries=(2,), max_per_hour=0)
+        decision = {"ts": 1200, "strategy": "E", "asset": "GBPUSD", "status": "queued_for_execution",
+                    "reason": "", "direction": "call", "candle_time": 1140}
+        source.record_decision(decision)
+        shard = source.snapshot("1970-01-01")
+        restored = SignalJournal(os.path.join(tempfile.mkdtemp(), "dest.json"), expiries=(2,), max_per_hour=0)
+        restored.merge_remote(shard)
+        restored.merge_remote(shard)
+        self.assertEqual(len(restored.snapshot("1970-01-01")["decisions"]), 1)
+
     def test_hourly_signal_cap_survives_local_restart(self):
         path = os.path.join(tempfile.mkdtemp(), "journal.json")
         first = SignalJournal(path, clock=lambda: 1800, expiries=(2,), max_per_hour=1)
