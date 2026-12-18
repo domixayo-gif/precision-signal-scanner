@@ -36,10 +36,10 @@ def _actual_summary(trades):
     return {
         "n": len(trades), "wins": wins, "losses": losses, "draws": draws,
         "win_rate": round(wins / decided, 4) if decided else None,
-        "net": round(sum(profits), 2),
+        "net": round(sum(profits), 2) if len(profits) == len(trades) else None,
         "expectancy": round(sum(profits) / len(trades), 4) if trades and len(profits) == len(trades) else None,
-        "profit_factor": round(gross_win / gross_loss, 3) if gross_loss else None,
-        "max_drawdown": round(max_dd, 2),
+        "profit_factor": round(gross_win / gross_loss, 3) if len(profits) == len(trades) and gross_loss else None,
+        "max_drawdown": round(max_dd, 2) if len(profits) == len(trades) else None,
         "profit_values_complete": len(profits) == len(trades),
     }
 
