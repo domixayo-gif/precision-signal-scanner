@@ -5,6 +5,7 @@ realised net profit. The signal journal supplies context only; its shadow result
 never allowed to overwrite a broker result.
 """
 from datetime import datetime, timezone
+import math
 
 SETTLED_STATES = {"won": "win", "lost": "loss", "draw": "draw"}
 JOURNAL_STATES = {"WIN": "win", "LOSS": "loss", "DRAW": "draw"}
@@ -36,10 +37,10 @@ def _actual_summary(trades):
     return {
         "n": len(trades), "wins": wins, "losses": losses, "draws": draws,
         "win_rate": round(wins / decided, 4) if decided else None,
-        "net": round(sum(profits), 2),
+        "net": round(sum(profits), 2) if len(profits) == len(trades) else None,
         "expectancy": round(sum(profits) / len(trades), 4) if trades and len(profits) == len(trades) else None,
-        "profit_factor": round(gross_win / gross_loss, 3) if gross_loss else None,
-        "max_drawdown": round(max_dd, 2),
+        "profit_factor": round(gross_win / gross_loss, 3) if len(profits) == len(trades) and gross_loss else None,
+        "max_drawdown": round(max_dd, 2) if len(profits) == len(trades) else None,
         "profit_values_complete": len(profits) == len(trades),
     }
 
@@ -56,19 +57,44 @@ def build_executed_evidence(batches, journal_rows):
             if state not in SETTLED_STATES:
                 continue
             order_id = str(raw.get("order_id") or "")
-            unique = order_id or str(raw.get("key") or "")
-            if unique in seen_orders:
-                duplicate_orders.append({"order_id": unique, "first_batch": seen_orders[unique],
-                                         "duplicate_batch": batch.get("batch")})
+            # Only a real broker order ID is a deduplication key. Missing IDs are
+            # retained as separate unverified records rather than collapsing to "".
+            if order_id and order_id in seen_orders:
+                prior = seen_orders[order_id]
+                conflict_fields = ("state", "profit", "stake", "strategy", "asset", "direction", "expiry", "journal_id")
+                first_trade = prior["trade"]
+                conflict = any(str(first_trade.get(key)) != str(raw.get(key)) for key in conflict_fields)
+                duplicate_orders.append({
+                    "order_id": order_id, "first_batch": prior["batch"],
+                    "duplicate_batch": batch.get("batch"), "conflict": conflict,
+                    "first_record": {key: first_trade.get(key) for key in conflict_fields},
+                    "duplicate_record": {key: raw.get(key) for key in conflict_fields},
+                })
                 continue
-            seen_orders[unique] = batch.get("batch")
+            if order_id:
+                seen_orders[order_id] = {"batch": batch.get("batch"), "trade": dict(raw)}
             jid = str(raw.get("journal_id") or "")
             row = journal.get(jid) if jid else None
-            link_status = "missing_journal_id" if not jid else "journal_row_missing" if row is None else "linked"
             journal_trade = (row or {}).get("trade") or {}
-            if row and journal_trade.get("order_id") and order_id and str(journal_trade["order_id"]) != order_id:
+            journal_order_id = str(journal_trade.get("order_id") or "")
+            broker_order_id_present = bool(order_id)
+            journal_order_id_present = bool(journal_order_id) if row is not None else None
+            order_id_match = (order_id == journal_order_id) if broker_order_id_present and journal_order_id_present else None
+            if not jid:
+                link_status = "missing_journal_id"
+            elif row is None:
+                link_status = "journal_row_missing"
+            elif not order_id:
+                link_status = "order_id_missing"
+            elif not journal_trade.get("order_id"):
+                link_status = "journal_order_id_missing"
+            elif str(journal_trade["order_id"]) != order_id:
                 link_status = "order_id_mismatch"
-                row = None  # never attach another order's market context to this broker result
+            else:
+                link_status = "linked"
+            if link_status != "linked":
+                # Never attach unverified journal context to a broker result.
+                row = None
                 journal_trade = {}
             actual = SETTLED_STATES[state]
             recorded = JOURNAL_STATES.get(str(journal_trade.get("outcome") or "").upper())
@@ -82,8 +108,17 @@ def build_executed_evidence(batches, journal_rows):
             profit = raw.get("profit")
             try:
                 profit = float(profit) if profit is not None else None
+                if profit is not None and not math.isfinite(profit):
+                    profit = None
             except (TypeError, ValueError):
                 profit = None
+            stake = raw.get("stake")
+            try:
+                stake = float(stake) if stake is not None else None
+                if stake is not None and (not math.isfinite(stake) or stake <= 0):
+                    stake = None
+            except (TypeError, ValueError):
+                stake = None
             trades.append({
                 "batch": batch.get("batch"), "order_id": order_id, "journal_id": jid,
                 "strategy": str(raw.get("strategy") or (row or {}).get("strategy") or "").upper(),
@@ -91,7 +126,10 @@ def build_executed_evidence(batches, journal_rows):
                 "direction": str(raw.get("direction") or (row or {}).get("direction") or "").lower(),
                 "regime": str(raw.get("regime") or (row or {}).get("regime") or ""),
                 "hour": hour, "expiry": expiry, "state": state, "result": actual,
-                "profit": profit, "ts": ts, "signal_ts": signal_ts,
+                "stake": stake, "profit": profit, "ts": ts, "signal_ts": signal_ts,
+                "broker_order_id_present": broker_order_id_present,
+                "journal_order_id_present": journal_order_id_present,
+                "order_id_match": order_id_match,
                 "conditions": (row or {}).get("conditions") or {},
                 "link_status": link_status, "journal_result": recorded,
                 "journal_result_mismatch": journal_mismatch,

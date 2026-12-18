@@ -3,7 +3,8 @@
 Runs the scanner as a child process. If it exits for any reason other than a
 requested stop, it is restarted with exponential backoff. The backoff resets
 after the child has stayed up for STABLE_SECONDS. This module never connects to
-a broker and never places orders; the child decides that (and defaults to off).
+a broker and never places orders. The child enforces broker-verified PRACTICE
+mode; ORDER_EXECUTION=off disables demo order submission.
 """
 import logging
 import os
@@ -15,7 +16,7 @@ import time
 from runtime_safety import setup_logging
 
 BACKOFF_START = 5
-BACKOFF_MAX = 300
+BACKOFF_MAX = 60
 STABLE_SECONDS = 600
 
 

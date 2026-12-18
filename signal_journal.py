@@ -4,6 +4,7 @@ Completed and pending rows are both persisted locally and in daily bot-state sha
 allows a restart to restore signal-to-order mappings and prevents an accepted trade from
 becoming untraceable merely because its shadow candles had not all closed yet.
 """
+import hashlib
 import json
 import os
 import threading
@@ -13,6 +14,8 @@ from expiry_policy import SHADOW_EXPIRIES
 from order_expiry import calculate_raw_expiry
 
 UNKNOWN_AFTER_SECONDS = 180
+MAX_DECISION_ROWS = 5000
+MAX_DECISIONS_PER_DAY = 2000
 
 
 def shadow_result(direction, entry_price, exit_price):
@@ -33,6 +36,8 @@ class SignalJournal:
         self._lock = threading.RLock()
         self.rows = []
         self.pending = {}
+        self.decisions = []
+        self._decision_ids = set()
         self.by_order = {}
         self.dirty = False
         self._revision = 0
@@ -43,6 +48,17 @@ class SignalJournal:
     def _mark_dirty(self):
         self.dirty = True
         self._revision += 1
+
+    def _trim_decisions(self):
+        by_day = {}
+        for item in sorted(self.decisions, key=lambda d: int(d.get("ts") or 0)):
+            day = time.strftime("%Y-%m-%d", time.gmtime(int(item.get("ts") or 0)))
+            by_day.setdefault(day, []).append(item)
+        kept = []
+        for day_rows in by_day.values():
+            kept.extend(day_rows[-MAX_DECISIONS_PER_DAY:])
+        self.decisions = sorted(kept, key=lambda d: int(d.get("ts") or 0))[-MAX_DECISION_ROWS:]
+        self._decision_ids = {str(d.get("id")) for d in self.decisions if d.get("id")}
 
     def _index_row(self, row, pending=False):
         jid = str(row.get("id") or "")
@@ -68,6 +84,8 @@ class SignalJournal:
             with open(self.path, encoding="utf-8") as handle:
                 data = json.load(handle)
             self.rows = list(data.get("rows", []))[-self.max_rows:]
+            self.decisions = list(data.get("decisions", []))
+            self._trim_decisions()
             for row in self.rows:
                 self._index_row(row)
             for row in list(data.get("pending", []))[-self.max_rows:]:
@@ -75,7 +93,8 @@ class SignalJournal:
                 if jid and jid not in self._keys.values():
                     self._index_row(row, pending=True)
         except (OSError, ValueError, AttributeError):
-            self.rows, self.pending = [], {}
+            self.rows, self.pending, self.decisions = [], {}, []
+            self._decision_ids = set()
             self.by_order, self._keys, self._hourly = {}, {}, {}
 
     @staticmethod
@@ -89,9 +108,12 @@ class SignalJournal:
                     if current is None or isinstance(current, dict) and current.get("result") is None:
                         shadow[expiry] = result
             elif key == "trade" and isinstance(value, dict):
-                current = existing.get("trade") or {}
-                if not current or (not current.get("outcome") and value.get("outcome")):
-                    existing["trade"] = dict(value)
+                current = dict(existing.get("trade") or {})
+                for trade_key, trade_value in value.items():
+                    if current.get(trade_key) in (None, "", {}) and trade_value not in (None, "", {}):
+                        current[trade_key] = trade_value
+                if current:
+                    existing["trade"] = current
             elif existing.get(key) in (None, "", {}) and value not in (None, "", {}):
                 existing[key] = value
         return existing
@@ -116,6 +138,17 @@ class SignalJournal:
                     changed = True
                 if (merged.get("trade") or {}).get("order_id"):
                     self.by_order[str(merged["trade"]["order_id"])] = merged
+            decision_changed = False
+            for decision in list((remote or {}).get("decisions", [])):
+                did = str(decision.get("id") or "")
+                if did and did not in self._decision_ids:
+                    self.decisions.append(dict(decision))
+                    self._decision_ids.add(did)
+                    decision_changed = True
+            if decision_changed:
+                before = len(self.decisions)
+                self._trim_decisions()
+                decision_changed = decision_changed or len(self.decisions) != before
             if changed:
                 completed, pending = [], {}
                 self._hourly = {}
@@ -159,6 +192,8 @@ class SignalJournal:
                     if oid:
                         self.by_order[str(oid)] = row
                 self._mark_dirty()
+            elif decision_changed:
+                self._mark_dirty()
 
     def snapshot(self, day=None):
         """Return completed and pending rows, optionally filtered by their UTC signal day."""
@@ -170,7 +205,10 @@ class SignalJournal:
                     return time.strftime("%Y-%m-%d", time.gmtime(row.get("ts", 0))) == day
                 completed = [r for r in completed if on_day(r)]
                 pending = [r for r in pending if on_day(r)]
-            return json.loads(json.dumps({"schema": 2, "rows": completed, "pending": pending}))
+            decisions = list(self.decisions)
+            if day:
+                decisions = [d for d in decisions if time.strftime("%Y-%m-%d", time.gmtime(d.get("ts", 0))) == day]
+            return json.loads(json.dumps({"schema": 3, "rows": completed, "pending": pending, "decisions": decisions}))
 
     def save(self):
         with self._lock:
@@ -184,6 +222,23 @@ class SignalJournal:
         with self._lock:
             if self._revision == revision:
                 self.dirty = False
+
+    def record_decision(self, decision):
+        """Persist a bounded, deduplicated per-asset scan acceptance/rejection event."""
+        item = dict(decision or {})
+        item["ts"] = int(item.get("ts") or self.clock())
+        identity = {k: item.get(k) for k in ("ts", "strategy", "asset", "status", "reason", "direction", "candle_time", "regime", "expiry_minutes")}
+        did = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:24]
+        item["id"] = did
+        with self._lock:
+            if did in self._decision_ids:
+                return False
+            self.decisions.append(item)
+            self._decision_ids.add(did)
+            if len(self.decisions) > MAX_DECISION_ROWS or len(self.decisions) > MAX_DECISIONS_PER_DAY:
+                self._trim_decisions()
+            self._mark_dirty()
+            return True
 
     def record_signal(self, signal, conditions, decision, confidence, entry_price, analysis_timeframe, now=None, force=False):
         """Register a signal immediately, before any order can depend on it."""

@@ -322,8 +322,64 @@ class JournalPreOrderPersistenceTests(unittest.TestCase):
         with mock.patch.object(scanner, "JOURNAL", target), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \
              mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), mock.patch.object(scanner, "_remote_store", lambda path: store):
             self.assertTrue(scanner.load_remote_journal())
-        self.assertEqual(store.loads, 2)
+        self.assertEqual(store.loads, 4)  # initial restore plus version-safe pre-AUTO publication
         self.assertIn(jid, target.pending)
+
+    def test_startup_repairs_batch_order_mapping_before_auto_is_allowed(self):
+        now = int(time.time())
+        day = time.strftime("%Y-%m-%d", time.gmtime(now))
+        source = SignalJournal(os.path.join(tempfile.mkdtemp(), "source.json"), expiries=(2,), max_per_hour=0)
+        decision = types.SimpleNamespace(expiry=2, reason="test", source="test", avoid=False)
+        sig = {"strategy": "E", "asset": "EURUSD", "direction": "call", "candle_time": now - 60}
+        jid = source.record_signal(sig, {"regime": "trend"}, decision, 0.5, 1.1, "1m", now=now, force=True)
+        shard = source.snapshot(day)
+        target = SignalJournal(os.path.join(tempfile.mkdtemp(), "target.json"), expiries=(2,), max_per_hour=0)
+
+        class VersionedStore:
+            def __init__(self, data):
+                self.data, self.version = data, "v1" if data is not None else None
+            def load_with_version(self):
+                return (json.loads(json.dumps(self.data)) if self.data is not None else None), self.version
+            def save(self, data, expected_sha=None):
+                if expected_sha != self.version:
+                    raise RuntimeError("unexpected version conflict in test store")
+                self.data = json.loads(json.dumps(data))
+                self.version = (self.version or "v0") + "-next"
+                return True
+
+        stores = {}
+        def store_for(path):
+            if path not in stores:
+                stores[path] = VersionedStore(shard if path == f"journal/{day}.json" else None)
+            return stores[path]
+        batch = {"journal_id": jid, "order_id": "broker-1", "state": "won",
+                 "expiry": 2, "stake": 1.0, "profit": 0.83,
+                 "reserved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))}
+        with mock.patch.object(scanner, "BATCH", types.SimpleNamespace(current={"trades": [batch]})), \
+             mock.patch.object(scanner, "JOURNAL", target), \
+             mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \
+             mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), \
+             mock.patch.object(scanner, "_remote_store", store_for):
+            self.assertTrue(scanner.load_remote_journal())
+        repaired = target.get_row(jid)["trade"]
+        self.assertEqual((repaired["order_id"], repaired["outcome"], repaired["net"]),
+                         ("broker-1", "WIN", 0.83))
+        self.assertTrue(scanner.JOURNAL_REMOTE_READY)
+        self.assertTrue(stores[f"journal/{day}.json"].data["pending"][0]["trade"]["order_id"] == "broker-1")
+
+    def test_missing_batch_journal_row_blocks_auto_even_in_local_only_mode(self):
+        target = SignalJournal(os.path.join(tempfile.mkdtemp(), "target.json"), expiries=(2,), max_per_hour=0)
+        batch = {"journal_id": "missing-row", "order_id": "broker-1", "state": "open",
+                 "expiry": 2, "stake": 1.0, "profit": None, "reserved_at": "2026-12-18T10:00:00Z"}
+        with mock.patch.object(scanner, "BATCH", types.SimpleNamespace(current={"trades": [batch]})), \
+             mock.patch.object(scanner, "JOURNAL", target), \
+             mock.patch.object(scanner, "GITHUB_TOKEN", ""), \
+             mock.patch.object(scanner, "GITHUB_REPOSITORY", ""), \
+             mock.patch.object(scanner, "telegram_send", lambda *a, **k: True):
+            self.assertFalse(scanner.load_remote_journal())
+            self.assertFalse(scanner.set_auto(True, persist=False))
+        self.assertFalse(scanner.JOURNAL_REMOTE_READY)
+        self.assertIn("missing", scanner.JOURNAL_REMOTE_LOAD_ERROR)
 
     def test_auto_queue_is_blocked_when_remote_journal_is_not_ready(self):
         generation = scanner.AUTO_SESSION_GENERATION

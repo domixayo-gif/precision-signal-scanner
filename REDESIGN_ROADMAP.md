@@ -22,7 +22,7 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 - [x] Inspect persisted bot-state snapshot and identify its timestamp/staleness.
 - [x] Identify the separation between the candle/shadow learning engine and actual broker-executed trades.
 - [ ] Complete a line-by-line review of every runtime and workflow module.
-- [ ] Record a verified deployment/runtime inventory and confirm which workflow run is actually active.
+- [x] Record the GitHub Actions runtime inventory: no active main scanner run was found; the latest watchdog dispatch failed its test step. Any separate local/VPS process remains unverified from GitHub.
 
 ### Phase 1 — broker-confirmed evidence integrity
 - [x] Add a pure evidence builder that treats closed batch archives as authoritative for settled broker results and realised net P/L.
@@ -36,11 +36,11 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 ### Phase 2 — complete and durable data capture
 - [x] Ensure every accepted broker order has a non-empty, durable journal ID before execution.
 - [x] Persist pending journal rows as well as completed shadow rows, so a restart cannot lose the signal-to-order link.
-- [x] Rebuild pending order mappings after restart.\n- [x] Restore today's and yesterday's remote journal shards synchronously before AUTO can place orders.\n- [ ] Reconcile restored pending order mappings against batch state.
+- [x] Rebuild pending order mappings after restart.\n- [x] Restore today's and yesterday's remote journal shards synchronously before AUTO can place orders.\n- [x] Reconcile restored pending order mappings against the active batch before AUTO can start; repair missing journal links/results from batch truth, reject conflicting IDs/results, restore every active-batch signal day, and persist repairs before marking the journal ready.
 - [x] Serialize scanner journal snapshot-and-write operations and publish detached snapshots to prevent stale local writes from overwriting newer rows.\n- [ ] Verify scanner and learning-workflow branch writes under simultaneous cross-process contention.
 - [ ] Reconcile every settled batch trade to exactly one broker order and one signal record where available.
 - [x] Report missing and mismatched journal/order links separately; preserve the broker result as authoritative.\n- [ ] Quarantine conflicting records for manual investigation; never silently treat missing data as a loss or a win.
-- [ ] Add data-quality gates and visible coverage percentages to reports.
+- [x] Add data-quality gates and visible coverage percentages to reports.
 - [ ] Add tests for delayed settlement, duplicate writes, partial journal publication, and end-to-end missing-journal recovery (restart, pending rows, forced IDs, synchronous remote restore, concurrent publication and fail-closed order tests are now present).
 - [x] Final PR #41 validation passed: 300 tests, including scanner compilation and the full regression suite.
 - [ ] Review PR #41 diff with the owner and obtain approval before merge/deployment.
@@ -56,8 +56,9 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 ### Phase 4 — fair strategy research and competition
 - [x] Compare strategies on the same instruments, overlapping dates, market types, and market regimes.
 - [x] Keep chronological training, validation, and final holdout periods separate; purge trades crossing split boundaries.
-- [ ] Extend multiple-testing correction to every attempted parameter variant across research cycles (production replay comparison now corrects across 16 tests with one market class or 32 with both REGULAR and OTC).
+- [ ] Extend multiple-testing correction to every attempted parameter variant across research cycles (production replay comparison now corrects across 48 tests with one market class or 96 with both REGULAR and OTC, including six payout scenarios).
 - [x] Report win rate, expectancy, profit factor, drawdown, trade count, active/no-trade day coverage, confidence intervals, and adjusted holdout p-values.
+- [x] Stress-test historical holdout results across 70%, 75%, 80%, 83%, 85%, and 90% payout assumptions; these remain assumptions until observed broker payout history is captured.
 - [x] Include no-trade days, rejected signal reasons, missing-data skips, and boundary-purged observations.
 - [x] Do not rank or promote strategies from this comparison; small samples remain visibly unproven.
 - [ ] Keep strategy versions immutable and reproducible.
@@ -87,18 +88,22 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 - [x] Reconcile accepted, rejected, unknown, open, and settled orders; unresolved results are marked unverified rather than guessed.
 - [x] Enforce one-order-per-asset and three-open-trade constraints, including unresolved acceptance.
 - [x] Add same-file compare-and-swap fencing to batch state and journal shards; preserve retries for unrelated branch movement and fail closed on stale writes.
+- [x] Make daily-risk persistence an order-ID-deduplicated event ledger; merge concurrent order events with compare-and-swap and fail closed when an enabled daily limit cannot read/save shared state.
 - [x] Add regression coverage for batch closure, archive durability, learning dispatch, completion marker, overlay load, and next-batch gate.
 - [ ] Verify real cross-process GitHub branch contention with two independent writers; current tests simulate same-file version conflicts and 409 retries.
 - [ ] Test runner cancellation, scheduled restart, and recovery without duplicate pollers or orders.
+- [x] Apply the owner's approximately one-minute crash-restart target while documenting the platform limit: the scanner supervisor now caps process-exit backoff at 60 seconds. A dead/hung GitHub runner is still only checked by the five-minute watchdog schedule, and the stale-run test remains 20 minutes without a heartbeat plus 25 minutes of run age; GitHub Actions therefore cannot guarantee a restart within one minute after runner loss or a hang.
 - [ ] Obtain green CI on final Phase 7 head and review before owner approval.
 
 ### Phase 8 — reporting and observability
-- [ ] Provide one authoritative status report with timestamp and freshness indicator.
-- [ ] Show actual broker results separately from shadow/replay results.
-- [ ] Show strategy-by-strategy, asset, direction, hour, regime, payout, and expiry breakdowns.
-- [ ] Explain why each signal was accepted or rejected.
-- [ ] Show data-quality failures, missing links, open orders, unknown orders, and learning status.
-- [ ] Preserve a readable audit trail for every candidate, test, promotion, rollback, and deployment.
+- [x] Provide one authoritative learning-cycle report with scanner status timestamp and explicit fresh/stale/unavailable label.
+- [x] Show actual broker-confirmed results separately from shadow and historical replay results.
+- [x] Show strategy, asset, regular/OTC market, direction, UTC hour, regime, expiry, realised net per stake, and actual net P/L breakdowns.
+- [x] Show aggregate last-scan rejection reasons, bounded per-asset accepted/rejected decisions for the most recent scan, and historical replay signal-rejection diagnostics.
+- [x] Persist deduplicated per-asset decision history in versioned daily journal shards, restore/merge it across restarts, and include recent decisions and rejection reasons in learning reports.
+- [x] Show data-quality failures, journal link coverage, mismatches, missing net values, duplicate IDs, last-known open/unknown orders, and learning status with freshness warnings.
+- [x] Preserve the hash-chained audit trail for candidate tests, forward tests, promotion, monitoring and rollback.
+- [ ] Obtain green CI on the final Phase 8 head and review before owner approval.
 
 ### Phase 9 — demo validation and deployment
 - [ ] Run the complete unit and integration test suites.

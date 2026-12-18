@@ -19,6 +19,7 @@ candidate research uses shadow outcomes, but forward promotion and rollback requ
 from closed batch archives with a valid signal-journal link. OTC prices are synthetic.
 """
 import glob
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -26,7 +27,7 @@ import time
 from collections import defaultdict
 
 import strategy_overlay
-from learning import experiments, stats, eligibility
+from learning import experiments, stats, eligibility, observability
 from learning.criteria import Criteria
 from learning.ledger import Ledger
 from learning.safety import INVARIANTS, verify_scanner_invariants
@@ -77,6 +78,23 @@ def load_journal_rows(patterns):
             except (OSError, ValueError, AttributeError):
                 continue
     return sorted(rows.values(), key=lambda r: r.get("ts", 0))
+
+
+def load_journal_decisions(patterns):
+    """Load deduplicated persisted scan decisions from local and daily bot-state journal shards."""
+    decisions = {}
+    for pattern in patterns or []:
+        for path in sorted(glob.glob(pattern)):
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    payload = json.load(handle)
+                    for decision in payload.get("decisions", []):
+                        did = str(decision.get("id") or "")
+                        if did:
+                            decisions[did] = decision
+            except (OSError, ValueError, AttributeError):
+                continue
+    return sorted(decisions.values(), key=lambda d: (int(d.get("ts") or 0), str(d.get("id") or "")))[-50000:]
 
 
 def observations(rows, strategy, expiry):
@@ -607,7 +625,7 @@ def _next_action(version, reviews, monitored, forward):
     return "Study the next closed batch; the strategy stays on its current version."
 
 
-def write_cycle_report(state_dir, ledger, reviewed, forward, monitored, now, eligibility_report=None):
+def write_cycle_report(state_dir, ledger, reviewed, forward, monitored, now, eligibility_report=None, observability_report=None):
     """Plain-language report of one learning cycle (also kept permanently under reports/). Only real results are shown."""
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
     lines = [f"# Strategy learning cycle {stamp} UTC", ""]
@@ -655,6 +673,41 @@ def write_cycle_report(state_dir, ledger, reviewed, forward, monitored, now, eli
             lines.append("- Version history: " + " → ".join(h["version"] for h in history))
         lines.append(f"- **Next learning action:** {_next_action(version, [rv for _, rv in mine], [m for m in monitored if m['strategy'] == strategy], [f for f in forward if f.get('strategy') == strategy])}")
         lines.append("")
+    if observability_report:
+        actual = observability_report["broker_confirmed"]
+        quality = observability_report["data_quality"]
+        freshness = observability_report["status_freshness"]
+        lines += ["## Broker-confirmed performance and data quality", "",
+                  f"- Closed-archive trades: {actual['n']} ({actual['wins']} wins / {actual['losses']} losses / {actual['draws']} draws); net ${actual['net']}; expectancy ${actual['expectancy']} per trade; realised net per stake {actual['realised_net_per_stake']}; PF {actual['profit_factor']}; max drawdown ${actual['max_drawdown']}.",
+                  f"- Journal link coverage: {quality['journal_link_coverage']:.1%}; missing journal IDs {quality['missing_journal_id']}; missing journal rows {quality['journal_row_missing']}; missing broker order IDs {quality.get('missing_broker_order_id', 0)}; missing journal order IDs {quality.get('missing_journal_order_id', 0)}; order-ID mismatches {quality['order_id_mismatch']}.",
+                  f"- Journal-result mismatches: {quality['journal_result_mismatches']}; shadow-result mismatches: {quality['shadow_result_mismatches']}; missing realised net values: {quality['missing_realised_net']}; missing/invalid stakes: {quality.get('missing_or_invalid_stake', 0)}; duplicate order IDs: {quality['duplicate_order_ids']}.",
+                  f"- Scanner status snapshot: {freshness['freshness']} (updated {freshness.get('updated_utc')}, age {freshness.get('age_minutes')} minutes). {freshness.get('reason', '')}",
+                  "- A stale status snapshot is last-known information only, not proof of current AUTO, account, open-order or scanner state.", ""]
+        history = observability_report.get("scan_decision_history") or {}
+        lines.append(f"- Persisted scan decisions (latest up to {history.get('analysis_limit', 50000)} unique): {history.get('total', 0)}; by status {history.get('by_status', {})}; by strategy {history.get('by_strategy', {})}.")
+        for reason, count in list((history.get("top_rejection_reasons") or {}).items())[:10]:
+            lines.append(f"  - Persisted rejection reason: {reason}: {count}")
+        for decision in list(history.get("recent") or [])[-20:]:
+            lines.append(f"  - Persisted decision: {decision.get('status')} — {decision.get('asset')} {str(decision.get('direction') or '').upper()} ({decision.get('strategy')}); reason: {decision.get('reason') or 'none'}.")
+        last = observability_report.get("last_known_status") or {}
+        if last:
+            lines.append(f"- Last-known scanner: account {last.get('account')}; broker PRACTICE verified {last.get('practice_verified_by_broker')}; AUTO {last.get('auto_mode')}; strategy {last.get('strategy')}; order execution {last.get('order_execution')}.")
+            batch = last.get("batch") or {}
+            orders = last.get("orders") or {}
+            lines.append(f"- Last-known batch {batch.get('batch')}: {batch.get('status')}; net {batch.get('net')}; accepted {batch.get('accepted')}; open {batch.get('open')}; learning {((batch.get('learning') or {}).get('status'))}.")
+            lines.append(f"- Last-known order counts: accepted {orders.get('accepted')}; rejected {orders.get('rejected')}; unknown {orders.get('unknown')}; open {orders.get('open')}.")
+            scan = last.get("last_scan") or {}
+            for reason, count in list((scan.get("top_rejections") or {}).items())[:8]:
+                lines.append(f"  - Last-known scan rejection: {reason}: {count}")
+            for decision in list(scan.get("decisions") or [])[:30]:
+                lines.append(f"  - Last-scan decision: {decision.get('status')} — {decision.get('asset')} {str(decision.get('direction') or '').upper()} ({decision.get('strategy')}); reason: {decision.get('reason') or 'none'}; regime: {decision.get('regime') or 'unknown'}.")
+        for dimension in ("strategy", "asset", "market_type", "direction", "hour_utc", "regime", "expiry_minutes"):
+            groups = observability_report["breakdowns"].get(dimension) or {}
+            if groups:
+                lines.append(f"- Actual broker breakdown by {dimension}:")
+                for key, summary in sorted(groups.items(), key=lambda item: (-item[1]["n"], item[0]))[:12]:
+                    lines.append(f"  - {key}: n={summary['n']}, net=${summary['net']}, expectancy=${summary['expectancy']}, PF={summary['profit_factor']}, DD=${summary['max_drawdown']}.")
+        lines.append("")
     if eligibility_report:
         active = eligibility_report.get("active_strategy") or "unknown"
         lines += ["## Strategy eligibility (broker-confirmed results only)", "",
@@ -689,7 +742,7 @@ def retire_overlay(state_dir, strategy, reason, clock=time.time):
     write_overlay(state_dir, strategy, overlay_state(ledger, strategy), ledger)
 
 
-def review_pending_batches(state_dir, batches_dir, journal_patterns, repo_dir=".", clock=time.time, resamples=1500, active_strategy_file=""):
+def review_pending_batches(state_dir, batches_dir, journal_patterns, repo_dir=".", clock=time.time, resamples=1500, active_strategy_file="", status_file=""):
     """Entry point used by `python -m learning review-batches`. Never raises for ordinary data problems."""
     now = float(clock())
     os.makedirs(state_dir, exist_ok=True)
@@ -740,8 +793,16 @@ def review_pending_batches(state_dir, batches_dir, journal_patterns, repo_dir=".
     forward = forward_cycle(ledger, state_dir, rows, batches, criteria, now)
     active_strategy = eligibility.load_active_strategy(active_strategy_file) if active_strategy_file else ""
     eligibility_report = eligibility.build_eligibility_report(batches, rows, active_strategy, criteria)
+    status_snapshot = observability.load_status(status_file)
+    scan_decisions = load_journal_decisions(journal_patterns)
+    observability_report = observability.build_observability_report(
+        batches, rows, status_snapshot, now=datetime.fromtimestamp(now, timezone.utc),
+        scan_decisions=scan_decisions)
     with open(os.path.join(state_dir, "strategy_eligibility.json"), "w", encoding="utf-8") as handle:
         json.dump(eligibility_report, handle, indent=1, sort_keys=True, default=str)
-    write_cycle_report(state_dir, ledger, done, forward, monitored, now, eligibility_report)
+    with open(os.path.join(state_dir, "observability.json"), "w", encoding="utf-8") as handle:
+        json.dump(observability_report, handle, indent=1, sort_keys=True, default=str)
+    write_cycle_report(state_dir, ledger, done, forward, monitored, now, eligibility_report, observability_report)
     return {"reviewed": [{"batch": r["batch"], "verdict": r["verdict"]} for r in done], "forward": forward,
-            "monitored": monitored, "strategy_eligibility": eligibility_report, "ledger_head": ledger.head()}
+            "monitored": monitored, "strategy_eligibility": eligibility_report,
+            "observability": observability_report, "ledger_head": ledger.head()}
