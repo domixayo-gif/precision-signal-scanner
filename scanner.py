@@ -716,14 +716,16 @@ def send_signal(signal, manual=False):
 def _append_scan_decision(decisions, strategy, asset, status, reason="", signal=None):
     """Keep a bounded per-asset record of the most recent scan decision."""
     signal = signal or {}
-    decisions.append({
+    item = {
         "ts": int(time.time()), "strategy": str(strategy).upper(), "asset": str(asset),
         "status": str(status), "reason": str(reason or ""),
         "direction": str(signal.get("direction") or ""),
         "candle_time": signal.get("candle_time"),
         "regime": str(signal.get("market_regime") or signal.get("regime") or ""),
         "expiry_minutes": signal.get("expiry_minutes"),
-    })
+    }
+    decisions.append(item)
+    JOURNAL.record_decision(item)
 
 
 def scan_market(manual=False, auto_eligible=False, strategy=None, generation=None, auto_generation=None):
