@@ -44,6 +44,8 @@ def reconcile_batch_journal(batch_trades, journal):
                 raise BatchJournalReconciliationError(
                     f"journal row {journal_id} has order {journal_trade['order_id']} but batch has no order ID"
                 )
+            if journal_trade.get("outcome") or journal_trade.get("net") is not None:
+                raise BatchJournalReconciliationError(f"journal row {journal_id} is settled but batch has no broker order ID")
             if state in ("open", "won", "lost", "draw"):
                 raise BatchJournalReconciliationError(f"batch {state} trade {journal_id} has no broker order ID")
             checked += 1
