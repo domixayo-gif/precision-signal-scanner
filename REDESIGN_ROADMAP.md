@@ -42,6 +42,8 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 - [x] Report missing and mismatched journal/order links separately; preserve the broker result as authoritative.\n- [ ] Quarantine conflicting records for manual investigation; never silently treat missing data as a loss or a win.
 - [ ] Add data-quality gates and visible coverage percentages to reports.
 - [ ] Add tests for delayed settlement, duplicate writes, partial journal publication, and end-to-end missing-journal recovery (restart, pending rows, forced IDs, synchronous remote restore, concurrent publication and fail-closed order tests are now present).
+- [x] Final PR #41 validation passed: 300 tests, including scanner compilation and the full regression suite.
+- [ ] Review PR #41 diff with the owner and obtain approval before merge/deployment.
 
 ### Phase 3 — strategy-specific historical replay
 - [x] Confirm that backtest.py already replays B, M, E and F through the production signal functions.\n- [ ] Add regression tests for replay timing, closed-candle boundaries, expiry pricing and exposure constraints.\n- [ ] Integrate this strategy-specific replay into the learning/promotion workflow instead of relying on the separate Z-score research family.
