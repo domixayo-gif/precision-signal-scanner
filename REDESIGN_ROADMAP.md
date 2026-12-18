@@ -56,28 +56,30 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 ### Phase 4 — fair strategy research and competition
 - [x] Compare strategies on the same instruments, overlapping dates, market types, and market regimes.
 - [x] Keep chronological training, validation, and final holdout periods separate; purge trades crossing split boundaries.
-- [ ] Extend multiple-testing correction to every attempted parameter variant across research cycles (current correction covers 16 production strategy/expiry comparisons per market class).
+- [ ] Extend multiple-testing correction to every attempted parameter variant across research cycles (production replay comparison now corrects across 16 tests with one market class or 32 with both REGULAR and OTC).
 - [x] Report win rate, expectancy, profit factor, drawdown, trade count, active/no-trade day coverage, confidence intervals, and adjusted holdout p-values.
 - [x] Include no-trade days, rejected signal reasons, missing-data skips, and boundary-purged observations.
 - [x] Do not rank or promote strategies from this comparison; small samples remain visibly unproven.
 - [ ] Keep strategy versions immutable and reproducible.
 
 ### Phase 5 — evidence gates and learning
-- [ ] Use shadow results only for research leads and replay checks, never as a substitute for broker-confirmed results.
-- [ ] Require adequate out-of-sample evidence before a candidate can enter forward testing.
-- [ ] Require a pre-defined minimum number of broker-confirmed PRACTICE forward trades across multiple days before promotion.
-- [ ] Check that blocked groups actually lose and that the candidate improves realised net P/L, not just win rate.
-- [ ] Apply multiple-hypothesis correction and confidence intervals.
-- [ ] Keep a candidate in monitoring until evidence is sufficient; no automatic promotion on weak samples.
-- [ ] Automatically roll back a promoted filter if subsequent broker-confirmed results show deterioration.
-- [ ] Keep learning changes block-only until broader strategy-parameter changes are independently validated.
+- [x] Use shadow results only for research leads and replay checks; promotion/rollback use linked broker-confirmed closed-batch results.
+- [x] Require out-of-sample evidence before a candidate can enter forward testing.
+- [x] Require at least 50 broker-confirmed PRACTICE forward trades over at least 2 days before promotion.
+- [x] Check that blocked groups actually lose and that the candidate improves realised net P/L, not just win rate.
+- [x] Apply sequential multiple-hypothesis correction and day-block bootstrap confidence intervals to repeated forward and monitoring tests.
+- [x] Keep a candidate in monitoring until evidence is sufficient; no automatic promotion on weak samples.
+- [x] Automatically roll back a promoted filter only when broker-confirmed results show statistically clear deterioration.
+- [x] Keep learning changes block-only until broader strategy-parameter changes are independently validated.
+- [ ] Obtain green CI on the final Phase 5 head and review before owner approval.
 
 ### Phase 6 — strategy eligibility and selection
-- [ ] Make strategy status explicit: research-only, forward-testing, eligible, suspended, or retired.
-- [ ] Never let an unproven strategy become eligible merely because it has the highest win rate.
-- [ ] Compare the strategy with a no-trade baseline and the current incumbent.
-- [ ] Require stable results across instruments, sessions, and market regimes.
-- [ ] Do not change the currently selected strategy or AUTO state without owner approval.
+- [x] Make strategy status explicit: research-only, forward-testing, eligible, suspended, or retired.
+- [x] Never let an unproven strategy become eligible merely because it has the highest win rate; require 200 linked settled trades, 10 active days, net expectancy, PF, Wilson, drawdown and stability gates.
+- [x] Compare broker results statistically with the $0 no-trade baseline and compare alternatives with the incumbent on common trading days.
+- [x] Require stable results across at least 3 instruments, 2 UTC sessions, and 2 market regimes with minimum group samples.
+- [x] Keep eligibility advisory only; do not change the currently selected strategy or AUTO state.
+- [ ] Obtain green CI on the final Phase 6 head and review before owner approval.
 
 ### Phase 7 — execution and reliability audit
 - [ ] Verify account mode before every order and after reconnects.
