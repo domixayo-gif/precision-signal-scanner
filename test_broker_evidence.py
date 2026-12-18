@@ -35,6 +35,14 @@ class BrokerEvidenceTests(unittest.TestCase):
         self.assertEqual(trade["link_status"], "missing_journal_id")
         self.assertEqual(result["by_strategy"]["E"]["journal_missing"], 1)
 
+    def test_order_id_mismatch_is_not_used_as_market_context(self):
+        rows = [dict(self.rows[0], trade={"order_id": "different-order", "outcome": "WIN"})]
+        result = build_executed_evidence([{"batch": 1, "trades": [self.batches[0]["trades"][0]]}], rows)
+        trade = result["trades"][0]
+        self.assertEqual(trade["link_status"], "order_id_mismatch")
+        self.assertEqual(trade["conditions"], {})
+        self.assertIsNone(trade["shadow_result"])
+
     def test_duplicate_broker_order_is_counted_once_and_reported(self):
         batches = self.batches + [{"batch": 2, "status": "closed", "trades": [dict(self.batches[0]["trades"][0], batch=2)]}]
         result = build_executed_evidence(batches, self.rows)
