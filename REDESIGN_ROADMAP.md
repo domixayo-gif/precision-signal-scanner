@@ -87,6 +87,7 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 - [x] Reconcile accepted, rejected, unknown, open, and settled orders; unresolved results are marked unverified rather than guessed.
 - [x] Enforce one-order-per-asset and three-open-trade constraints, including unresolved acceptance.
 - [x] Add same-file compare-and-swap fencing to batch state and journal shards; preserve retries for unrelated branch movement and fail closed on stale writes.
+- [x] Make daily-risk persistence an order-ID-deduplicated event ledger; merge concurrent order events with compare-and-swap and fail closed when an enabled daily limit cannot read/save shared state.
 - [x] Add regression coverage for batch closure, archive durability, learning dispatch, completion marker, overlay load, and next-batch gate.
 - [ ] Verify real cross-process GitHub branch contention with two independent writers; current tests simulate same-file version conflicts and 409 retries.
 - [ ] Test runner cancellation, scheduled restart, and recovery without duplicate pollers or orders.
