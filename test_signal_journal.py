@@ -51,6 +51,21 @@ class SignalJournalDurabilityTests(unittest.TestCase):
         self.assertIn(jid, restored.pending)
         self.assertIn("order-remote", restored.by_order)
 
+    def test_remote_trade_merge_keeps_known_order_id_when_filling_result(self):
+        journal = SignalJournal(os.path.join(tempfile.mkdtemp(), "journal.json"), expiries=(2,), max_per_hour=0)
+        jid = self.record(journal)
+        journal.mark_traded(jid, "order-local", 2, 1.0)
+        remote = {"rows": [], "pending": [{
+            "id": jid, "trade": {"outcome": "WIN", "net": 0.83},
+        }], "decisions": []}
+        journal.merge_remote(remote)
+        trade = journal.get_row(jid)["trade"]
+        self.assertEqual(trade["order_id"], "order-local")
+        self.assertEqual(trade["expiry"], 2)
+        self.assertEqual(trade["stake"], 1.0)
+        self.assertEqual((trade["outcome"], trade["net"]), ("WIN", 0.83))
+        self.assertIn("order-local", journal.by_order)
+
     def test_scan_decisions_are_deduplicated_persisted_and_restored(self):
         path = os.path.join(tempfile.mkdtemp(), "journal.json")
         journal = SignalJournal(path, clock=lambda: 1200, expiries=(2,), max_per_hour=0)
