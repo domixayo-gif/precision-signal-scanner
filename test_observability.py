@@ -62,6 +62,7 @@ class ObservabilityTests(unittest.TestCase):
         report = build_observability_report(self.batches, self.journal, now=self.now, scan_decisions=decisions)
         history = report["scan_decision_history"]
         self.assertEqual(history["total"], 2)
+        self.assertEqual(history["analysis_limit"], 50000)
         self.assertEqual(history["by_status"]["rejected"], 1)
         self.assertEqual(history["top_rejection_reasons"]["trend conflict"], 1)
         self.assertEqual(history["recent"][-1]["asset"], "GBPUSD")
