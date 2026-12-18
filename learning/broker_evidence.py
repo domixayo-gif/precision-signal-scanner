@@ -60,11 +60,19 @@ def build_executed_evidence(batches, journal_rows):
             # Only a real broker order ID is a deduplication key. Missing IDs are
             # retained as separate unverified records rather than collapsing to "".
             if order_id and order_id in seen_orders:
-                duplicate_orders.append({"order_id": order_id, "first_batch": seen_orders[order_id],
-                                         "duplicate_batch": batch.get("batch")})
+                prior = seen_orders[order_id]
+                conflict_fields = ("state", "profit", "stake", "strategy", "asset", "direction", "expiry", "journal_id")
+                first_trade = prior["trade"]
+                conflict = any(str(first_trade.get(key)) != str(raw.get(key)) for key in conflict_fields)
+                duplicate_orders.append({
+                    "order_id": order_id, "first_batch": prior["batch"],
+                    "duplicate_batch": batch.get("batch"), "conflict": conflict,
+                    "first_record": {key: first_trade.get(key) for key in conflict_fields},
+                    "duplicate_record": {key: raw.get(key) for key in conflict_fields},
+                })
                 continue
             if order_id:
-                seen_orders[order_id] = batch.get("batch")
+                seen_orders[order_id] = {"batch": batch.get("batch"), "trade": dict(raw)}
             jid = str(raw.get("journal_id") or "")
             row = journal.get(jid) if jid else None
             journal_trade = (row or {}).get("trade") or {}
