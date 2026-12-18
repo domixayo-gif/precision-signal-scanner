@@ -69,7 +69,8 @@ def load_journal_rows(patterns):
         for path in sorted(glob.glob(pattern)):
             try:
                 with open(path, encoding="utf-8") as handle:
-                    for row in json.load(handle).get("rows", []):
+                    payload = json.load(handle)
+                    for row in list(payload.get("rows", [])) + list(payload.get("pending", [])):
                         if row.get("id"):
                             rows[row["id"]] = row
             except (OSError, ValueError, AttributeError):

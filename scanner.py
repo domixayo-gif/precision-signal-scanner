@@ -53,6 +53,9 @@ STATE_BRANCH = os.getenv("STATE_BRANCH", "bot-state")
 def _remote_store(path):
     token, repo = os.getenv("GITHUB_TOKEN", ""), os.getenv("GITHUB_REPOSITORY", "")
     return GitHubFileStore(token, repo, STATE_BRANCH, path) if token and repo else None
+
+def remote_journal_configured():
+    return bool(GITHUB_TOKEN or GITHUB_REPOSITORY)
 # The daily loss limit is NO LONGER a trading restriction (limit 0 = never blocks). Daily P/L is still recorded for information.
 DAILY = DailyLossTracker(os.path.join(os.getenv("STATE_DIR", "state"), "daily_pnl.json"), 0, store=_remote_store("daily_pnl.json"))
 
@@ -121,6 +124,9 @@ except Exception:
 IQ, RUNNING, AUTO_MODE = None, True, False
 TELEGRAM_OFFSET = None
 STATE_LOCK = threading.RLock()
+JOURNAL_PUBLISH_LOCK = threading.RLock()
+JOURNAL_REMOTE_READY = False
+JOURNAL_REMOTE_LOAD_ERROR = ""
 CLIENT_LOCKS_GUARD = threading.Lock()
 CLIENT_LOCKS = {}
 RECONNECT_LOCK = threading.RLock()
@@ -186,7 +192,7 @@ def clear_pending_execution_queue():
     return cleared
 
 
-def annotate_signal(signal, strategy, closed, closed_5m, candles, timeframe):
+def annotate_signal(signal, strategy, closed, closed_5m, candles, timeframe, require_journal=False):
     """Describe market conditions, pick the expiry (evidence-gated) and journal the signal.
 
     Returns False only when the committed evidence says this regime is confidently below break-even.
@@ -197,7 +203,11 @@ def annotate_signal(signal, strategy, closed, closed_5m, candles, timeframe):
         decision = decide_expiry(strategy, conditions, EXPIRY_EVIDENCE)
         confidence = confidence_score(conditions, str(signal.get("direction", "")))
         entry_price = float(candles[-1]["close"])   # latest price seen in this scan
-        signal["journal_id"] = JOURNAL.record_signal(signal, conditions, decision, confidence, entry_price, timeframe)
+        signal["journal_id"] = JOURNAL.record_signal(signal, conditions, decision, confidence, entry_price, timeframe,
+                                                             force=require_journal)
+        if require_journal and not signal.get("journal_id"):
+            logging.error("AUTO signal refused: a durable journal ID could not be created.")
+            return False
         signal["market_regime"], signal["expiry_reason"] = decision.regime, decision.reason
         if decision.avoid:
             logging.info("Signal skipped by evidence: %s %s regime=%s (%s)", strategy, signal.get("asset"), decision.regime, decision.reason)
@@ -208,14 +218,47 @@ def annotate_signal(signal, strategy, closed, closed_5m, candles, timeframe):
         signal["expiry_minutes"] = int(decision.expiry)
     except Exception:
         logging.exception("Adaptive expiry annotation failed; using the strategy's existing expiry.")
+        if require_journal:
+            return False
     return True
+
+
+def persist_signal_before_order(signal):
+    """Persist the signal context before an AUTO order can be sent."""
+    jid = str(signal.get("journal_id") or "")
+    if not jid:
+        return False
+    try:
+        if remote_journal_configured() and (not GITHUB_TOKEN or not GITHUB_REPOSITORY or not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR):
+            logging.error("Refusing order: remote signal journal was not restored successfully: %s", JOURNAL_REMOTE_LOAD_ERROR or "load not complete")
+            return False
+        with JOURNAL_PUBLISH_LOCK:
+            row = JOURNAL.get_row(jid)
+            if row is None:
+                return False
+            JOURNAL.save()
+            if GITHUB_TOKEN and GITHUB_REPOSITORY:
+                day = time.strftime("%Y-%m-%d", time.gmtime(int(row.get("ts", 0))))
+                store = _remote_store(f"journal/{day}.json")
+                if store is None:
+                    JOURNAL._mark_dirty()
+                    return False
+                snap = JOURNAL.snapshot(day)
+                store.save(snap)
+            return True
+    except Exception as exc:
+        with JOURNAL._lock:
+            JOURNAL._mark_dirty()
+        logging.error("Could not persist signal %s before order: %s", jid, exc)
+        return False
 
 
 def queue_auto_signal(signal, expected_generation=None):
     """Queue only a signal produced during the current AUTO session."""
     with STATE_LOCK:
         if (not AUTO_MODE or expected_generation is None
-                or expected_generation != AUTO_SESSION_GENERATION):
+                or expected_generation != AUTO_SESSION_GENERATION
+                or (remote_journal_configured() and (not GITHUB_TOKEN or not GITHUB_REPOSITORY or not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR))):
             return False
         queued = dict(signal)
         queued["_auto_generation"] = expected_generation
@@ -741,7 +784,7 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
                         age = time.time() - stamp
                         if age > MAX_SIGNAL_AGE_SECONDS or age < -5:
                             rejected["first retest signal stale"] = rejected.get("first retest signal stale", 0) + 1
-                        elif not annotate_signal(candidate, strategy, closed, closed_trend, candles, "1m+5m"):
+                        elif not annotate_signal(candidate, strategy, closed, closed_trend, candles, "1m+5m", require_journal=(AUTO_MODE and not manual)):
                             rejected["evidence: regime below break-even"] = rejected.get("evidence: regime below break-even", 0) + 1
                         elif manual:
                             candidate["entry_time"] = max(int(time.time()), stamp)
@@ -907,7 +950,7 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
                              strategy, asset, str(signal.get("direction", "")).upper(), age)
                 if age > MAX_SIGNAL_AGE_SECONDS or age < -5:
                     rejected["signal candle is stale"] = rejected.get("signal candle is stale", 0) + 1
-                elif not annotate_signal(signal, strategy, closed, closed_trend, candles, "1m" if strategy == "M" else "1m+5m"):
+                elif not annotate_signal(signal, strategy, closed, closed_trend, candles, "1m" if strategy == "M" else "1m+5m", require_journal=(AUTO_MODE and not manual)):
                     rejected["evidence: regime below break-even"] = rejected.get("evidence: regime below break-even", 0) + 1
                 elif manual:
                     if MANUAL_SIGNAL_SENT_BY_ASSET.get(signal_key) != str(stamp):
@@ -1134,6 +1177,7 @@ def batch_housekeeping():
                 if telegram_send(BATCH.build_report()):
                     BATCH.mark_report_sent()
             elif (AUTO_START_REQUESTED and not AUTO_MODE and AUTO_TRADING_ALLOWED and ACCOUNT_MODE == "PRACTICE"
+                  and (not remote_journal_configured() or (GITHUB_TOKEN and GITHUB_REPOSITORY and JOURNAL_REMOTE_READY and not JOURNAL_REMOTE_LOAD_ERROR))
                   and not STRATEGY_SETTINGS.get(ACTIVE_STRATEGY, {}).get("signal_only")):
                 # Never roll into another batch until the previous batch's complete learning
                 # workflow has finished and its resulting filter is loaded into memory.
@@ -1412,6 +1456,10 @@ def execute_signal(signal):
         set_auto(False, "Stake exceeds LIVE_MAX_STAKE")
         telegram_send("🛑 AUTO OFF: stake exceeds LIVE_MAX_STAKE; no order placed.")
         return False
+    # Every accepted order must be traceable to a durable signal record before broker execution.
+    if not persist_signal_before_order(signal):
+        logging.error("Refusing AUTO order for %s: signal journal could not be persisted.", asset)
+        return False
     # Persist a reservation BEFORE sending: it counts against the cap and the $20 loss room even if the reply is lost.
     batch_key = f"req-{uuid.uuid4().hex[:12]}"
     reserved_ok, reserve_reason = BATCH.reserve(batch_key, {"strategy": strategy, "asset": asset, "direction": direction,
@@ -1553,6 +1601,10 @@ def set_auto(enabled, reason="", persist=True, resumable=False):
     clears the saved "AUTO wanted" flag, so a safety stop is never undone automatically."""
     global AUTO_MODE, AUTO_SESSION_GENERATION, AUTO_STOP_REASON, AUTO_START_REQUESTED
     enabled = bool(enabled)
+    if enabled and remote_journal_configured() and (not GITHUB_TOKEN or not GITHUB_REPOSITORY or not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR):
+        telegram_send("🛑 AUTO start refused: the saved signal journal has not been restored. No untracked orders will be placed.")
+        logging.error("AUTO start refused because remote signal journal is unavailable: %s", JOURNAL_REMOTE_LOAD_ERROR or "not loaded")
+        return False
     if enabled and ACCOUNT_MODE != "PRACTICE":
         persist = False  # REAL mode is never auto-resumed after a restart
     transitioned_off = False
@@ -1987,7 +2039,8 @@ def build_status():
         "session_wld": [SESSION_LEDGER.wins, SESSION_LEDGER.losses, SESSION_LEDGER.draws],
         "last_order": LAST_ORDER_STATUS,
         "adaptive_expiry": {"evidence_loaded": bool(EXPIRY_EVIDENCE), "journal_signals": len(JOURNAL.rows),
-                            "journal_pending": len(JOURNAL.pending)},
+                            "journal_pending": len(JOURNAL.pending), "journal_remote_ready": JOURNAL_REMOTE_READY,
+                            "journal_remote_error": JOURNAL_REMOTE_LOAD_ERROR},
     }
 
 
@@ -2005,31 +2058,59 @@ def publish_status():
 def publish_journal():
     """Save the signal journal locally and (with a GitHub token) to per-day files on the bot-state branch."""
     JOURNAL.expire_stale()
+    if remote_journal_configured() and (not GITHUB_TOKEN or not GITHUB_REPOSITORY or not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR):
+        logging.warning("Journal publication deferred: remote shards have not been restored; refusing to overwrite them.")
+        return
     if not JOURNAL.dirty:
         return
     def worker():
         try:
-            JOURNAL.save()
-            for offset in (0, 1):   # today's and yesterday's shard (late results can still arrive)
-                day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - offset * 86400))
-                store = _remote_store(f"journal/{day}.json")
-                snap = JOURNAL.snapshot(day)
-                if store is not None and snap["rows"]:
-                    store.save(snap)
+            with JOURNAL_PUBLISH_LOCK:
+                if not JOURNAL.dirty:
+                    return
+                JOURNAL.save()
+                for offset in (0, 1):   # today's and yesterday's shard (late results can still arrive)
+                    day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - offset * 86400))
+                    store = _remote_store(f"journal/{day}.json")
+                    snap = JOURNAL.snapshot(day)
+                    if store is not None and (snap["rows"] or snap.get("pending")):
+                        store.save(snap)
         except Exception as exc:
+            with JOURNAL._lock:
+                JOURNAL._mark_dirty()
             logging.warning("Could not save signal journal: %s", exc)
     threading.Thread(target=worker, daemon=True, name="journal-publisher").start()
 
 
 def load_remote_journal():
-    def worker():
-        try:
-            store = _remote_store(f"journal/{time.strftime('%Y-%m-%d', time.gmtime())}.json")
-            if store is not None:
+    """Synchronously restore today's and yesterday's shards before AUTO can place orders."""
+    global JOURNAL_REMOTE_READY, JOURNAL_REMOTE_LOAD_ERROR
+    if not GITHUB_TOKEN and not GITHUB_REPOSITORY:
+        JOURNAL_REMOTE_READY = True  # local-only development/test mode
+        JOURNAL_REMOTE_LOAD_ERROR = ""
+        return True
+    if not GITHUB_TOKEN or not GITHUB_REPOSITORY:
+        JOURNAL_REMOTE_READY = False
+        JOURNAL_REMOTE_LOAD_ERROR = "incomplete remote journal credentials"
+        logging.error("Remote journal configuration is incomplete; AUTO orders will remain blocked.")
+        return False
+    try:
+        with JOURNAL_PUBLISH_LOCK:
+            for offset in (0, 1):
+                day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - offset * 86400))
+                store = _remote_store(f"journal/{day}.json")
+                if store is None:
+                    raise RuntimeError(f"remote journal store unavailable for {day}")
                 JOURNAL.merge_remote(store.load())
-        except Exception as exc:
-            logging.warning("Could not load the saved signal journal: %s", exc)
-    threading.Thread(target=worker, daemon=True, name="journal-loader").start()
+        JOURNAL_REMOTE_READY = True
+        JOURNAL_REMOTE_LOAD_ERROR = ""
+        logging.info("Signal journal restored from today's and yesterday's bot-state shards.")
+        return True
+    except Exception as exc:
+        JOURNAL_REMOTE_READY = False
+        JOURNAL_REMOTE_LOAD_ERROR = str(exc)
+        logging.error("Could not restore the saved signal journal; AUTO order placement will fail closed: %s", exc)
+        return False
 
 
 def heartbeat():
@@ -2053,8 +2134,11 @@ def main():
     global RUNNING, MANUAL_SCAN_REQUESTED
     load_active_strategy()
     load_auto_mode()
-    load_remote_journal()
-    startup_auto_note = "AUTO will resume automatically after PRACTICE verification." if AUTO_START_REQUESTED else "AUTO is OFF; send START AUTO to enable PRACTICE execution."
+    journal_ready = load_remote_journal()
+    if not journal_ready:
+        telegram_send("⚠️ Saved signal journal could not be restored. AUTO orders are blocked until the journal is available; no untracked orders will be placed.")
+    startup_auto_note = ("AUTO will resume after PRACTICE verification and journal restore." if journal_ready else
+                         "AUTO remains saved ON but is blocked until journal restore succeeds.") if AUTO_START_REQUESTED else "AUTO is OFF; send START AUTO to enable PRACTICE execution."
     telegram_send(f"🚀 IQ OPTION SCANNER STARTING\nSelected strategy: {strategy_label()}\nPRACTICE-only scanner is connecting. {startup_auto_note}\nSend STOP AUTO at any time to stop trading persistently.\nChoose B, M, E, or F at any time; switching turns AUTO OFF.\nManual SCAN MARKET sends signals only and never places trades.\nMax open exposure: 3 trades total, 1 per pair. A broker-confirmed session P/L report is sent when AUTO ends.")
     if BATCH.error:
         logging.error("BATCH STATE: %s. New orders are blocked until it can be read and saved.", BATCH.error)

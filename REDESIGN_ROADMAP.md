@@ -34,17 +34,19 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 - [ ] Obtain a green CI run for the final PR head, review the diff, and merge only with owner approval.
 
 ### Phase 2 — complete and durable data capture
-- [ ] Ensure every accepted broker order has a non-empty, durable journal ID before execution.
-- [ ] Persist pending journal rows as well as completed shadow rows, so a restart cannot lose the signal-to-order link.
-- [ ] Rebuild pending order mappings after restart and reconcile them against batch state.
-- [ ] Make journal shards idempotent and safe under concurrent scanner/learning writes.
+- [x] Ensure every accepted broker order has a non-empty, durable journal ID before execution.
+- [x] Persist pending journal rows as well as completed shadow rows, so a restart cannot lose the signal-to-order link.
+- [x] Rebuild pending order mappings after restart.\n- [x] Restore today's and yesterday's remote journal shards synchronously before AUTO can place orders.\n- [ ] Reconcile restored pending order mappings against batch state.
+- [x] Serialize scanner journal snapshot-and-write operations and publish detached snapshots to prevent stale local writes from overwriting newer rows.\n- [ ] Verify scanner and learning-workflow branch writes under simultaneous cross-process contention.
 - [ ] Reconcile every settled batch trade to exactly one broker order and one signal record where available.
-- [ ] Quarantine incomplete or conflicting records; never silently treat missing data as a loss or a win.
+- [x] Report missing and mismatched journal/order links separately; preserve the broker result as authoritative.\n- [ ] Quarantine conflicting records for manual investigation; never silently treat missing data as a loss or a win.
 - [ ] Add data-quality gates and visible coverage percentages to reports.
-- [ ] Add tests for restart, delayed settlement, duplicate writes, partial journal publication, and missing journal IDs.
+- [ ] Add tests for delayed settlement, duplicate writes, partial journal publication, and end-to-end missing-journal recovery (restart, pending rows, forced IDs, synchronous remote restore, concurrent publication and fail-closed order tests are now present).
+- [x] Final PR #41 validation passed: 300 tests, including scanner compilation and the full regression suite.
+- [ ] Review PR #41 diff with the owner and obtain approval before merge/deployment.
 
 ### Phase 3 — strategy-specific historical replay
-- [ ] Build a replay adapter for each executable strategy (B, M, E, F) using the exact production entry rules.
+- [x] Confirm that backtest.py already replays B, M, E and F through the production signal functions.\n- [ ] Add regression tests for replay timing, closed-candle boundaries, expiry pricing and exposure constraints.\n- [ ] Integrate this strategy-specific replay into the learning/promotion workflow instead of relying on the separate Z-score research family.
 - [ ] Use closed candles only and reproduce live signal timing, entry delay, expiry timestamp, payout and execution constraints.
 - [ ] Test replay outputs against recorded scanner signals and broker timestamps.
 - [ ] Separate regular and OTC instruments and report their results independently.
@@ -110,7 +112,7 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 - Within those 52 settled trades: Strategy E had 43 trades (23 wins, 20 losses, -$0.91 recorded net); Strategy M had 9 trades (4 wins, 5 losses, -$1.76 recorded net).
 - In the saved journal shards, 35 of 43 Strategy E trades had a matching journal row; 33 of those 35 matched the shadow outcome at the traded expiry and 2 disagreed. Eight trades lacked a resolvable journal link in the inspected shards.
 - Those are historical saved-snapshot findings only, not current live status and not a profitability claim.
-- The learning workflow has no archived batch to review in that snapshot. The latest learning report is a separate scheduled shadow/research report and must not be mistaken for a completed broker-batch review.
+- The learning workflow has no archived batch to review in that snapshot. The latest learning report is a separate scheduled shadow/research report and must not be mistaken for a completed broker-batch review.\n- The existing backtest.py replays the production B/M/E/F strategy functions, but the current learning.engine research family is a separate Z-score system; its genesis baseline is incorrectly described as the live Strategy E rule. Phase 3 must correct that naming and integrate the production-strategy replay.
 - PR #39's test-only fix has green checks on its latest head but remains open and unmerged.
 - PR #40 contains Phase 1 broker-evidence work and is intentionally a draft pending validation and review.
 
