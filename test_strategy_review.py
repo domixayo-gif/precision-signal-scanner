@@ -80,6 +80,10 @@ class ReviewTests(Env):
         rec = self.review_file(1)
         self.assertEqual([r["strategy"] for r in rec["reviews"]], ["E"])
         self.assertEqual(rec["safety"], [])
+        self.assertEqual(rec["reviews"][0]["executed"]["net"], -20.0)
+        self.assertEqual(rec["reviews"][0]["executed"]["wins"], 0)
+        self.assertEqual(rec["reviews"][0]["broker_evidence"]["journal_missing"], 20)
+        self.assertIn("shadow candle outcomes", rec["reviews"][0]["candidate_test_basis"])
 
     def test_every_closed_batch_is_reviewed_once_and_open_batches_are_not(self):
         self.put_batch(batch_record(1, "M", stop="profit_target"))
