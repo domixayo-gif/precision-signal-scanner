@@ -66,7 +66,7 @@ def render(r, ledger):
         fair = pr.get("fair_comparison", {})
         if fair.get("markets"):
             L += ["## Fair production-strategy comparison (common instruments and dates)", "",
-                  f"- Method: {fair.get('method')}. Final holdout p-values use {fair.get('multiple_testing_correction')} across {fair.get('tests_adjusted_for')} strategy/expiry/payout tests per market class.",
+                  f"- Method: {fair.get('method')}. Final holdout p-values use {fair.get('multiple_testing_correction')} across {fair.get('tests_adjusted_for')} strategy/expiry/payout/market-class tests in this replay.",
                   "- Historical payout is not recorded in the candle source; holdout expectancy is stress-tested at 70%, 75%, 80%, 83%, 85%, and 90% payout assumptions. These are scenarios, not observed payouts.",
                   "- Boundary-crossing trades are purged; train, validation and final holdout results are reported separately. No strategy is promoted from this comparison.", ""]
             for market, block in fair["markets"].items():
