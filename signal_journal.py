@@ -119,6 +119,8 @@ class SignalJournal:
             if changed:
                 completed, pending = [], {}
                 self._hourly = {}
+                self._keys = {}
+                self.by_order = {}
                 for jid, row in indexed.items():
                     self._keys[(row.get("strategy"), row.get("asset"), row.get("candle_time"))] = jid
                     try:
