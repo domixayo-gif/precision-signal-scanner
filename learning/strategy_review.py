@@ -689,7 +689,7 @@ def retire_overlay(state_dir, strategy, reason, clock=time.time):
     write_overlay(state_dir, strategy, overlay_state(ledger, strategy), ledger)
 
 
-def review_pending_batches(state_dir, batches_dir, journal_patterns, repo_dir=".", clock=time.time, resamples=1500):
+def review_pending_batches(state_dir, batches_dir, journal_patterns, repo_dir=".", clock=time.time, resamples=1500, active_strategy_file=""):
     """Entry point used by `python -m learning review-batches`. Never raises for ordinary data problems."""
     now = float(clock())
     os.makedirs(state_dir, exist_ok=True)
@@ -738,6 +738,10 @@ def review_pending_batches(state_dir, batches_dir, journal_patterns, repo_dir=".
         done.append(record)
     monitored = monitor_promoted(ledger, state_dir, rows, batches, criteria)       # broker-confirmed only
     forward = forward_cycle(ledger, state_dir, rows, batches, criteria, now)
-    write_cycle_report(state_dir, ledger, done, forward, monitored, now)
+    active_strategy = eligibility.load_active_strategy(active_strategy_file) if active_strategy_file else ""
+    eligibility_report = eligibility.build_eligibility_report(batches, rows, active_strategy, criteria)
+    with open(os.path.join(state_dir, "strategy_eligibility.json"), "w", encoding="utf-8") as handle:
+        json.dump(eligibility_report, handle, indent=1, sort_keys=True, default=str)
+    write_cycle_report(state_dir, ledger, done, forward, monitored, now, eligibility_report)
     return {"reviewed": [{"batch": r["batch"], "verdict": r["verdict"]} for r in done], "forward": forward,
-            "monitored": monitored, "ledger_head": ledger.head()}
+            "monitored": monitored, "strategy_eligibility": eligibility_report, "ledger_head": ledger.head()}
