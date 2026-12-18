@@ -68,6 +68,18 @@ class BrokerEvidenceTests(unittest.TestCase):
         self.assertEqual(len(result["trades"]), 3)
         self.assertEqual(len(result["duplicate_orders"]), 1)
 
+    def test_non_finite_profit_and_invalid_stake_are_quarantined_as_missing(self):
+        batch = {"batch": 4, "status": "closed", "trades": [
+            {"order_id": "bad-values", "journal_id": "j1", "state": "won",
+             "profit": float("nan"), "stake": 0, "strategy": "E"},
+        ]}
+        trade = build_executed_evidence([batch], self.rows)["trades"][0]
+        self.assertIsNone(trade["profit"])
+        self.assertIsNone(trade["stake"])
+        summary = summarize_actual([trade])
+        self.assertFalse(summary["profit_values_complete"])
+        self.assertIsNone(summary["net"])
+
     def test_incomplete_realised_net_is_not_reported_as_complete_total(self):
         trades = build_executed_evidence(self.batches, self.rows)["trades"]
         trades[0]["profit"] = None
