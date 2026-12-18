@@ -22,7 +22,7 @@ This roadmap is the source-of-truth checklist for the redesign. A phase is not c
 - [x] Inspect persisted bot-state snapshot and identify its timestamp/staleness.
 - [x] Identify the separation between the candle/shadow learning engine and actual broker-executed trades.
 - [ ] Complete a line-by-line review of every runtime and workflow module.
-- [ ] Record a verified deployment/runtime inventory and confirm which workflow run is actually active.
+- [x] Record the GitHub Actions runtime inventory: no active main scanner run was found; the latest watchdog dispatch failed its test step. Any separate local/VPS process remains unverified from GitHub.
 
 ### Phase 1 — broker-confirmed evidence integrity
 - [x] Add a pure evidence builder that treats closed batch archives as authoritative for settled broker results and realised net P/L.
