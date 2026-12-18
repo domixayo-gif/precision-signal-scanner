@@ -683,6 +683,12 @@ def write_cycle_report(state_dir, ledger, reviewed, forward, monitored, now, eli
                   f"- Journal-result mismatches: {quality['journal_result_mismatches']}; shadow-result mismatches: {quality['shadow_result_mismatches']}; missing realised net values: {quality['missing_realised_net']}; duplicate order IDs: {quality['duplicate_order_ids']}.",
                   f"- Scanner status snapshot: {freshness['freshness']} (updated {freshness.get('updated_utc')}, age {freshness.get('age_minutes')} minutes). {freshness.get('reason', '')}",
                   "- A stale status snapshot is last-known information only, not proof of current AUTO, account, open-order or scanner state.", ""]
+        history = observability_report.get("scan_decision_history") or {}
+        lines.append(f"- Persisted scan decisions: {history.get('total', 0)}; by status {history.get('by_status', {})}; by strategy {history.get('by_strategy', {})}.")
+        for reason, count in list((history.get("top_rejection_reasons") or {}).items())[:10]:
+            lines.append(f"  - Persisted rejection reason: {reason}: {count}")
+        for decision in list(history.get("recent") or [])[-20:]:
+            lines.append(f"  - Persisted decision: {decision.get('status')} — {decision.get('asset')} {str(decision.get('direction') or '').upper()} ({decision.get('strategy')}); reason: {decision.get('reason') or 'none'}.")
         last = observability_report.get("last_known_status") or {}
         if last:
             lines.append(f"- Last-known scanner: account {last.get('account')}; broker PRACTICE verified {last.get('practice_verified_by_broker')}; AUTO {last.get('auto_mode')}; strategy {last.get('strategy')}; order execution {last.get('order_execution')}.")
