@@ -283,7 +283,7 @@ class StrategyELoopTests(Env):
         events = [r["payload"]["event"] for r in self.ledger().records("overlay_event")]
         self.assertIn("rolled_back", events)
         self.assertTrue(self.ledger().verify()[0])
-        again = self.run_at(rows + later, T0 + 20 * self.DAY)                          # and it is not silently re-promoted
+        again = self.run_at(combined, T0 + 39 * self.DAY)                          # and it is not silently re-promoted
         self.assertFalse(os.path.exists(os.path.join(self.state, "overlay.json")), again)
 
     def test_shadow_only_results_cannot_monitor_or_roll_back_a_promoted_filter(self):
