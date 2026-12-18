@@ -114,7 +114,7 @@ class SignalJournal:
                     merged = dict(incoming)
                     indexed[jid] = merged
                     changed = True
-                if merged.get("trade", {}).get("order_id"):
+                if (merged.get("trade") or {}).get("order_id"):
                     self.by_order[str(merged["trade"]["order_id"])] = merged
             if changed:
                 completed, pending = [], {}
@@ -131,6 +131,9 @@ class SignalJournal:
                     if ts:
                         bucket = (row.get("strategy"), ts // 3600)
                         self._hourly[bucket] = self._hourly.get(bucket, 0) + 1
+                    oid = (row.get("trade") or {}).get("order_id")
+                    if oid:
+                        self.by_order[str(oid)] = row
                     shadows = row.get("shadow") or {}
                     is_complete = bool(shadows) and all(
                         (v in ("win", "loss", "draw", "unknown")) or
@@ -252,7 +255,7 @@ class SignalJournal:
                         changed += 1
             if changed:
                 self._mark_dirty()
-                self._complete_finished()
+            self._complete_finished()
             return changed
 
     def expire_stale(self, now=None):
@@ -267,15 +270,18 @@ class SignalJournal:
                         changed += 1
             if changed:
                 self._mark_dirty()
-                self._complete_finished()
+            self._complete_finished()
             return changed
 
     def _complete_finished(self):
-        for jid in [j for j, r in self.pending.items()
-                    if all(s["result"] is not None for s in r["shadow"].values())]:
+        finished = [j for j, r in self.pending.items()
+                    if all(s["result"] is not None for s in r["shadow"].values())]
+        for jid in finished:
             row = self.pending.pop(jid)
             row["shadow"] = {m: sh["result"] for m, sh in row["shadow"].items()}
             self.rows.append(row)
+        if finished:
+            self._mark_dirty()
         if len(self.rows) > self.max_rows:
             for old in self.rows[:-self.max_rows]:
                 oid = (old.get("trade") or {}).get("order_id")
