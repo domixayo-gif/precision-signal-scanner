@@ -325,6 +325,13 @@ class JournalPreOrderPersistenceTests(unittest.TestCase):
         self.assertEqual(store.loads, 2)
         self.assertIn(jid, target.pending)
 
+    def test_auto_queue_is_blocked_when_remote_journal_is_not_ready(self):
+        generation = scanner.AUTO_SESSION_GENERATION
+        with mock.patch.object(scanner, "AUTO_MODE", True), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \
+             mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), mock.patch.object(scanner, "JOURNAL_REMOTE_READY", False), \
+             mock.patch.object(scanner, "JOURNAL_REMOTE_LOAD_ERROR", "remote read failed"):
+            self.assertFalse(scanner.queue_auto_signal({"asset": "EURUSD"}, expected_generation=generation))
+
     def test_auto_start_is_refused_when_remote_journal_is_not_ready(self):
         with mock.patch.object(scanner, "AUTO_MODE", False), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \
              mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), mock.patch.object(scanner, "JOURNAL_REMOTE_READY", False), \
