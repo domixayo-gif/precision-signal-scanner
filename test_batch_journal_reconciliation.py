@@ -63,6 +63,10 @@ class BatchJournalReconciliationTests(unittest.TestCase):
         self.assertEqual(result["unlinked_settled"], 1)
         self.assertEqual(result["checked"], 1)
 
+    def test_open_trade_with_missing_journal_id_still_blocks_reconciliation(self):
+        with self.assertRaisesRegex(BatchJournalReconciliationError, "has no journal ID"):
+            reconcile_batch_journal([batch_trade(journal_id="", state="open", profit=None)], FakeJournal([]))
+
     def test_missing_journal_row_for_open_trade_still_blocks_reconciliation(self):
         with self.assertRaisesRegex(BatchJournalReconciliationError, "is missing"):
             reconcile_batch_journal([batch_trade(state="open", profit=None)], FakeJournal([]))
