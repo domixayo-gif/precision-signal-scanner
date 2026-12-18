@@ -322,7 +322,7 @@ class JournalPreOrderPersistenceTests(unittest.TestCase):
         with mock.patch.object(scanner, "JOURNAL", target), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \
              mock.patch.object(scanner, "GITHUB_REPOSITORY", "owner/repo"), mock.patch.object(scanner, "_remote_store", lambda path: store):
             self.assertTrue(scanner.load_remote_journal())
-        self.assertEqual(store.loads, 2)
+        self.assertEqual(store.loads, 4)  # initial restore plus version-safe pre-AUTO publication
         self.assertIn(jid, target.pending)
 
     def test_auto_queue_is_blocked_when_remote_journal_is_not_ready(self):
