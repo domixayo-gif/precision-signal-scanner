@@ -54,6 +54,18 @@ class ObservabilityTests(unittest.TestCase):
         self.assertEqual(report["status_freshness"]["freshness"], "stale")
         self.assertIn("historical only", report["warning"])
 
+    def test_persisted_scan_decisions_are_summarised_separately(self):
+        decisions = [
+            {"id": "1", "ts": 100, "strategy": "E", "asset": "EURUSD", "status": "rejected", "reason": "trend conflict"},
+            {"id": "2", "ts": 101, "strategy": "E", "asset": "GBPUSD", "status": "queued_for_execution", "reason": ""},
+        ]
+        report = build_observability_report(self.batches, self.journal, now=self.now, scan_decisions=decisions)
+        history = report["scan_decision_history"]
+        self.assertEqual(history["total"], 2)
+        self.assertEqual(history["by_status"]["rejected"], 1)
+        self.assertEqual(history["top_rejection_reasons"]["trend conflict"], 1)
+        self.assertEqual(history["recent"][-1]["asset"], "GBPUSD")
+
     def test_missing_status_is_unavailable_not_guessed(self):
         report = build_observability_report(self.batches, self.journal, None, self.now)
         self.assertEqual(report["status_freshness"]["availability"], "unavailable")
