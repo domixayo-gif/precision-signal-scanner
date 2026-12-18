@@ -439,38 +439,44 @@ def review_strategy(ledger, state_dir, batches, rows, strategy, batch_number, cr
     return result
 
 
-def forward_cycle(ledger, state_dir, rows, criteria, now):
-    """Forward-test every backtest-validated candidate; promote at most one."""
+def forward_cycle(ledger, state_dir, rows, batches, criteria, now):
+    """Forward-test candidates only on settled broker trades from closed batch archives."""
     events = []
     strategies = {r["payload"]["strategy"] for r in ledger.records("overlay_event")}
     for strategy in sorted(strategies):
         st = overlay_state(ledger, strategy)
         promoted_now = False
-        ordered = sorted(((cid, c) for cid, c in st["candidates"].items() if c["status"] == "backtest_validated"),
+        ordered = sorted(((cid, candidate) for cid, candidate in st["candidates"].items()
+                          if candidate["status"] == "backtest_validated"),
                          key=lambda kv: kv[1]["validated_at_ts"])
-        for cid, c in ordered:
-            allobs = observations(rows, strategy, c["expiry"])
+        for cid, candidate in ordered:
             current = overlay_state(ledger, strategy)["promoted"]
             current_filters = current["filters"] if current else {}
-            if c["base_filters"] != current_filters and not promoted_now:
-                # the incumbent changed since this candidate was validated: it must be re-derived, not promoted blindly
+            if candidate["base_filters"] != current_filters and not promoted_now:
                 ledger.append("overlay_event", {"event": "rejected", "strategy": strategy, "candidate_id": cid,
                                                 "why": "baseline changed since validation; re-test required"})
                 events.append({"candidate": cid, "verdict": "REJECTED", "why": "baseline changed"})
                 continue
             if promoted_now:
                 continue
-            fw = forward_check(apply_filters(allobs, c["base_filters"]), apply_filters(allobs, c["filters"]), c["validated_at_ts"], criteria)
-            events.append({"strategy": strategy, "candidate": cid, **{k: fw[k] for k in fw if k in ("verdict", "reason", "reasons", "delta_expectancy")}})
+            forward_rows, invalid, duplicates = _forward_trade_rows(
+                batches, rows, strategy, candidate["expiry"], candidate["validated_at_ts"])
+            usable = [t for t in forward_rows if t not in invalid]
+            base_trades = [t for t in usable if not blocked_by(t, candidate["base_filters"])]
+            candidate_trades = [t for t in usable if not blocked_by(t, candidate["filters"])]
+            fw = forward_check_actual(base_trades, candidate_trades, criteria,
+                                      invalid_links=len(invalid), duplicate_orders=len(duplicates))
+            events.append({"strategy": strategy, "candidate": cid, **{
+                k: fw[k] for k in ("verdict", "reason", "reasons", "delta_expectancy", "candidate", "baseline",
+                                   "blocked", "delta_ci95", "delta_p_value", "invalid_links", "duplicate_orders") if k in fw}})
             if fw["verdict"] == "REJECTED":
                 ledger.append("overlay_event", {"event": "rejected", "strategy": strategy, "candidate_id": cid, "forward": fw})
-            elif fw["verdict"] == "FORWARD_VALIDATED" and validate_filters(c["filters"]):
-                total = len(apply_filters(allobs, c["filters"])) / max(1, len(allobs))
+            elif fw["verdict"] == "FORWARD_VALIDATED" and validate_filters(candidate["filters"]):
+                total = len(candidate_trades) / max(1, len(base_trades))
                 if total >= MIN_TOTAL_RETENTION:
                     ledger.append("overlay_event", {"event": "promoted", "strategy": strategy, "candidate_id": cid, "forward": fw})
                     promoted_now = True
-        st = overlay_state(ledger, strategy)
-        write_overlay(state_dir, strategy, st, ledger)
+        write_overlay(state_dir, strategy, overlay_state(ledger, strategy), ledger)
     return events
 
 
@@ -492,41 +498,43 @@ def active_version(ledger, strategy):
     return version, history
 
 
-def monitor_promoted(ledger, state_dir, rows, criteria):
-    """Forward-monitor every PROMOTED filter against what the strategy would have done without it; roll back if it is worse."""
+def monitor_promoted(ledger, state_dir, rows, batches, criteria):
+    """Monitor promoted filters using broker-confirmed settled trades; never roll back on shadow-only data."""
     events = []
-    for strategy in sorted({r["payload"]["strategy"] for r in ledger.records("overlay_event")}):
-        st = overlay_state(ledger, strategy)
-        if not st["promoted"]:
+    strategies = sorted({r["payload"]["strategy"] for r in ledger.records("overlay_event")})
+    for strategy in strategies:
+        state = overlay_state(ledger, strategy)
+        if not state["promoted"]:
             continue
-        cid = st["promoted"]["candidate_id"]
-        cand = st["candidates"].get(cid)
+        cid = state["promoted"]["candidate_id"]
+        candidate = state["candidates"].get(cid)
         since = max((r["ts"] for r in ledger.records("overlay_event")
                      if r["payload"].get("candidate_id") == cid and r["payload"]["event"] == "promoted"), default=None)
-        if not cand or since is None:
+        if not candidate or since is None:
             continue
-        allobs = observations(rows, strategy, cand["expiry"])
-        without = [o for o in apply_filters(allobs, cand["base_filters"]) if o["ts"] >= since]
-        with_filter = [o for o in apply_filters(allobs, cand["filters"]) if o["ts"] >= since]
-        sb, sc = (summarize([o["result"] for o in x], criteria.payout) for x in (without, with_filter))
-        ev = {"strategy": strategy, "candidate": cid, "since_ts": since, "with_filter": sc, "without_filter": sb}
-        if sc["n"] < ROLLBACK_MIN_TRADES:
-            ev.update(verdict="MONITORING", reason=f"{sc['n']} of {ROLLBACK_MIN_TRADES} post-promotion signals so far")
+        forward_rows, invalid, duplicates = _forward_trade_rows(batches, rows, strategy, candidate["expiry"], since)
+        usable = [t for t in forward_rows if t not in invalid]
+        without = [t for t in usable if not blocked_by(t, candidate["base_filters"])]
+        with_filter = [t for t in usable if not blocked_by(t, candidate["filters"])]
+        summary_with = summarize_actual(with_filter)
+        summary_without = summarize_actual(without)
+        days = len({time.strftime("%Y-%m-%d", time.gmtime(int(t.get("signal_ts") or 0))) for t in with_filter})
+        event = {"strategy": strategy, "candidate": cid, "since_ts": since,
+                 "with_filter": summary_with, "without_filter": summary_without,
+                 "invalid_links": len(invalid), "duplicate_orders": len(duplicates)}
+        if invalid or duplicates or summary_with["n"] < ROLLBACK_MIN_TRADES or days < FORWARD_MIN_DAYS or not summary_with["profit_values_complete"]:
+            event.update(verdict="MONITORING", reason=f"need {ROLLBACK_MIN_TRADES} linked broker-confirmed trades over {FORWARD_MIN_DAYS} days with complete net P/L; currently {summary_with['n']} trades over {days} days, {len(invalid)} invalid links, {len(duplicates)} duplicate orders")
         else:
-            delta = (sc["expectancy"] or 0) - (sb["expectancy"] or 0)
-            reasons = []
-            if delta < 0:
-                reasons.append(f"with the filter the strategy did worse than without it ({delta:+.3f} per trade)")
-            if sc["wilson_high"] < sc["breakeven"]:
-                reasons.append("win-rate upper bound fell below break-even")
-            ev["delta_expectancy"] = round(delta, 4)
-            if reasons:
-                ledger.append("overlay_event", {"event": "rolled_back", "strategy": strategy, "candidate_id": cid, "why": "; ".join(reasons)})
+            delta, p_value, lo, hi = stats.day_block_bootstrap_delta(_actual_daily(with_filter), _actual_daily(without), 1500, seed=37)
+            event.update(delta_expectancy=round(delta, 4), delta_ci95=[round(lo, 4), round(hi, 4)], p_value=round(p_value, 5))
+            if hi < 0 and p_value > 0.95:
+                reason = f"broker-confirmed net expectancy deteriorated ({delta:+.3f}, CI [{lo:+.3f},{hi:+.3f}])"
+                ledger.append("overlay_event", {"event": "rolled_back", "strategy": strategy, "candidate_id": cid, "why": reason})
                 ledger.append("overlay_event", {"event": "retired", "strategy": strategy, "candidate_id": cid, "why": "automatic rollback"})
-                ev.update(verdict="ROLLED_BACK", reason="; ".join(reasons))
+                event.update(verdict="ROLLED_BACK", reason=reason)
             else:
-                ev.update(verdict="HEALTHY", reason="forward results are no worse than the original rules")
-        events.append(ev)
+                event.update(verdict="HEALTHY", reason="broker-confirmed results do not show statistically clear deterioration")
+        events.append(event)
         write_overlay(state_dir, strategy, overlay_state(ledger, strategy), ledger)
     return events
 
@@ -654,8 +662,8 @@ def review_pending_batches(state_dir, batches_dir, journal_patterns, repo_dir=".
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(record, handle, indent=1, sort_keys=True, default=str)
         done.append(record)
-    monitored = monitor_promoted(ledger, state_dir, rows, criteria)       # a promoted filter is watched BEFORE new promotions
-    forward = forward_cycle(ledger, state_dir, rows, criteria, now)
+    monitored = monitor_promoted(ledger, state_dir, rows, batches, criteria)       # broker-confirmed only
+    forward = forward_cycle(ledger, state_dir, rows, batches, criteria, now)
     write_cycle_report(state_dir, ledger, done, forward, monitored, now)
     return {"reviewed": [{"batch": r["batch"], "verdict": r["verdict"]} for r in done], "forward": forward,
             "monitored": monitored, "ledger_head": ledger.head()}
