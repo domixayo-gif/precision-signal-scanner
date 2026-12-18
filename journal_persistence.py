@@ -20,7 +20,7 @@ def publish_shards(journal, day_stores):
         journal.save()
         for day, store, version, versioned in reads:
             snapshot = journal.snapshot(day)
-            if not snapshot["rows"] and not snapshot.get("pending"):
+            if not snapshot["rows"] and not snapshot.get("pending") and not snapshot.get("decisions"):
                 continue
             if versioned:
                 store.save(snapshot, expected_sha=version)
