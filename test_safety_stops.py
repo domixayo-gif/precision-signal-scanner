@@ -106,9 +106,17 @@ class SafetyStopTests(unittest.TestCase):
              mock.patch.object(scanner, "_dispatch_learning", lambda n: batch.set_learning("dispatched", "test")), \
              mock.patch.object(scanner, "load_overlay", lambda: None):
             scanner.batch_housekeeping()            # triggers the stop, closes, archives, reports
-            scanner.batch_housekeeping()            # next batch starts because AUTO is still wanted
+            scanner.batch_housekeeping()            # learning is dispatched, so next batch must wait
         self.assertTrue(any("BATCH 1 COMPLETE" in m for m in sent))
         self.assertTrue(any("Learning analysis: dispatched" in m for m in sent))
+        self.assertEqual(batch.number(), 1)
+        self.assertEqual(batch.status(), "closed")
+        self.assertEqual(batch.learning_status_of(1), "dispatched")
+        batch.set_learning("reviewed", "validated overlay ready")
+        overlay_store = mock.Mock()
+        overlay_store.load.return_value = None
+        with mock.patch.object(scanner, "telegram_send", lambda m, *a, **k: sent.append(m) or True), mock.patch.object(scanner, "load_overlay", lambda: None), mock.patch.object(scanner, "_remote_store", lambda path: overlay_store):
+            scanner.batch_housekeeping()            # only now may AUTO advance
         self.assertEqual(batch.number(), 2)
         self.assertEqual(batch.summary()["accepted"], 0)
 

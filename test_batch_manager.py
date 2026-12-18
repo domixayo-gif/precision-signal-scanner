@@ -269,7 +269,10 @@ class NextBatchTests(Base):
 
     def test_batch_number_survives_restart(self):
         m = self.make("A")
-        self.lose_batch(m); m.finalize(); m.archive_closed(); m.mark_report_sent(); m.begin_next()
+        self.lose_batch(m); m.finalize(); m.archive_closed(); m.mark_report_sent()
+        self.assertEqual(m.begin_next(), 0)  # learning gate must hold across restart
+        m.set_learning("reviewed", "no_change")
+        self.assertEqual(m.begin_next(), 2)
         self.trade(m, 5000, -1.0)
         again = self.make("B")
         self.assertEqual(again.number(), 2)
@@ -299,15 +302,16 @@ if __name__ == "__main__":
 
 
 class LearningStatusTests(Base):
-    def test_history_learning_status_can_be_updated_later(self):
+    def test_pending_learning_blocks_next_batch_until_current_review_is_complete(self):
         m = self.make(archive=lambda n, r: None)
         for n in range(30):
             if self.trade(m, n, -1.0):
                 break
         m.finalize(); m.archive_closed(); m.mark_report_sent()
         self.assertEqual(m.awaiting_learning(), [1])
-        m.begin_next()
-        self.assertEqual(m.awaiting_learning(), [1])
-        m.set_learning_for(1, "reviewed", "no_change")
+        self.assertEqual(m.begin_next(), 0)
+        self.assertEqual(m.number(), 1)
+        m.set_learning("reviewed", "no_change")
         self.assertEqual(m.awaiting_learning(), [])
+        self.assertEqual(m.begin_next(), 2)
         self.assertEqual(m.state["history"][0]["learning"]["status"], "reviewed")

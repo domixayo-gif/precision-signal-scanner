@@ -1,0 +1,119 @@
+# Precision Signal Scanner — full redesign roadmap
+
+This roadmap is the source-of-truth checklist for the redesign. A phase is not complete merely because code exists: it needs tests, review, and evidence appropriate to that phase.
+
+## Non-negotiable safety envelope
+
+- PRACTICE account only; no real-money mode or credentials are to be enabled by this redesign.
+- Fixed $1 stake.
+- Stop a batch at -$20 confirmed net P/L.
+- Stop a batch at +$30 confirmed net P/L.
+- Maximum 100 accepted trades per batch.
+- No martingale, grid, recovery staking, stake multiplication, or loss chasing.
+- Do not change the owner's AUTO preference or start/stop the running scanner as part of research work.
+- Runtime deployment is a separate step and requires explicit approval.
+
+## Phase checklist
+
+### Phase 0 — baseline audit
+- [x] Inspect repository tree, workflows, strategy modules, batch manager, risk controls, journal, and learning package.
+- [x] Verify the current safety constants in source.
+- [x] Inspect open PRs and their CI state.
+- [x] Inspect persisted bot-state snapshot and identify its timestamp/staleness.
+- [x] Identify the separation between the candle/shadow learning engine and actual broker-executed trades.
+- [ ] Complete a line-by-line review of every runtime and workflow module.
+- [ ] Record a verified deployment/runtime inventory and confirm which workflow run is actually active.
+
+### Phase 1 — broker-confirmed evidence integrity
+- [x] Add a pure evidence builder that treats closed batch archives as authoritative for settled broker results and realised net P/L.
+- [x] Join broker trades to journal context by journal ID without discarding unmatched broker trades.
+- [x] Detect duplicate order IDs, missing journal links, mismatched order IDs, journal-result disagreements, and shadow-result disagreements.
+- [x] Calculate actual performance from recorded broker net P/L rather than assuming a fixed payout.
+- [x] Add focused unit tests and wire them into validation and learning workflows.
+- [x] Correct stale safety-limit text in generated learning reports and documentation.
+- [ ] Obtain a green CI run for the final PR head, review the diff, and merge only with owner approval.
+
+### Phase 2 — complete and durable data capture
+- [ ] Ensure every accepted broker order has a non-empty, durable journal ID before execution.
+- [ ] Persist pending journal rows as well as completed shadow rows, so a restart cannot lose the signal-to-order link.
+- [ ] Rebuild pending order mappings after restart and reconcile them against batch state.
+- [ ] Make journal shards idempotent and safe under concurrent scanner/learning writes.
+- [ ] Reconcile every settled batch trade to exactly one broker order and one signal record where available.
+- [ ] Quarantine incomplete or conflicting records; never silently treat missing data as a loss or a win.
+- [ ] Add data-quality gates and visible coverage percentages to reports.
+- [ ] Add tests for restart, delayed settlement, duplicate writes, partial journal publication, and missing journal IDs.
+
+### Phase 3 — strategy-specific historical replay
+- [ ] Build a replay adapter for each executable strategy (B, M, E, F) using the exact production entry rules.
+- [ ] Use closed candles only and reproduce live signal timing, entry delay, expiry timestamp, payout and execution constraints.
+- [ ] Test replay outputs against recorded scanner signals and broker timestamps.
+- [ ] Separate regular and OTC instruments and report their results independently.
+- [ ] Store immutable market-data snapshots with source, time range, asset, timeframe, and integrity hashes.
+- [ ] Reject any backtest with lookahead, missing candles, duplicate bars, or invalid execution assumptions.
+
+### Phase 4 — fair strategy research and competition
+- [ ] Compare strategies on the same instruments, dates, and market regimes.
+- [ ] Keep training, validation, and final holdout periods separate.
+- [ ] Include all attempted variants in multiple-testing correction.
+- [ ] Report win rate, exact net expectancy, profit factor, drawdown, trade count, coverage, and uncertainty.
+- [ ] Include no-trade periods and rejected signals so results cannot be improved by hiding bad opportunities.
+- [ ] Do not rank strategies on a small or selectively chosen sample.
+- [ ] Keep strategy versions immutable and reproducible.
+
+### Phase 5 — evidence gates and learning
+- [ ] Use shadow results only for research leads and replay checks, never as a substitute for broker-confirmed results.
+- [ ] Require adequate out-of-sample evidence before a candidate can enter forward testing.
+- [ ] Require a pre-defined minimum number of broker-confirmed PRACTICE forward trades across multiple days before promotion.
+- [ ] Check that blocked groups actually lose and that the candidate improves realised net P/L, not just win rate.
+- [ ] Apply multiple-hypothesis correction and confidence intervals.
+- [ ] Keep a candidate in monitoring until evidence is sufficient; no automatic promotion on weak samples.
+- [ ] Automatically roll back a promoted filter if subsequent broker-confirmed results show deterioration.
+- [ ] Keep learning changes block-only until broader strategy-parameter changes are independently validated.
+
+### Phase 6 — strategy eligibility and selection
+- [ ] Make strategy status explicit: research-only, forward-testing, eligible, suspended, or retired.
+- [ ] Never let an unproven strategy become eligible merely because it has the highest win rate.
+- [ ] Compare the strategy with a no-trade baseline and the current incumbent.
+- [ ] Require stable results across instruments, sessions, and market regimes.
+- [ ] Do not change the currently selected strategy or AUTO state without owner approval.
+
+### Phase 7 — execution and reliability audit
+- [ ] Verify account mode before every order and after reconnects.
+- [ ] Ensure order requests are idempotent and cannot be duplicated after timeouts/restarts.
+- [ ] Reconcile accepted, rejected, unknown, open, and settled orders against broker state.
+- [ ] Verify one-order-per-asset and maximum-open-trade constraints.
+- [ ] Test 409/shared-store contention, retry behavior, fencing, and fail-closed behavior.
+- [ ] Verify batch closure, archive durability, learning dispatch, completion marker, overlay load, and next-batch gate end-to-end.
+- [ ] Test runner cancellation, scheduled restart, and recovery without duplicate pollers or orders.
+
+### Phase 8 — reporting and observability
+- [ ] Provide one authoritative status report with timestamp and freshness indicator.
+- [ ] Show actual broker results separately from shadow/replay results.
+- [ ] Show strategy-by-strategy, asset, direction, hour, regime, payout, and expiry breakdowns.
+- [ ] Explain why each signal was accepted or rejected.
+- [ ] Show data-quality failures, missing links, open orders, unknown orders, and learning status.
+- [ ] Preserve a readable audit trail for every candidate, test, promotion, rollback, and deployment.
+
+### Phase 9 — demo validation and deployment
+- [ ] Run the complete unit and integration test suites.
+- [ ] Run a no-order dry run and verify all safety invariants.
+- [ ] Run controlled PRACTICE forward validation with fixed risk settings.
+- [ ] Independently verify broker-confirmed results and batch/learning transitions.
+- [ ] Publish a deployment checklist and rollback plan.
+- [ ] Obtain explicit owner approval before merging runtime changes or restarting/deploying the scanner.
+- [ ] Do not enable real-money mode as part of this project.
+
+## Known baseline findings (December 18, 2026)
+
+- The last persisted bot-state status snapshot inspected was timestamped December 17, 2026 20:09 UTC; it is stale and is not proof of the current running process.
+- That saved Batch 1 snapshot showed 54 accepted trades, 52 settled, 2 unresolved/open, net -$2.67, and no archived batch yet.
+- Within those 52 settled trades: Strategy E had 43 trades (23 wins, 20 losses, -$0.91 recorded net); Strategy M had 9 trades (4 wins, 5 losses, -$1.76 recorded net).
+- In the saved journal shards, 35 of 43 Strategy E trades had a matching journal row; 33 of those 35 matched the shadow outcome at the traded expiry and 2 disagreed. Eight trades lacked a resolvable journal link in the inspected shards.
+- Those are historical saved-snapshot findings only, not current live status and not a profitability claim.
+- The learning workflow has no archived batch to review in that snapshot. The latest learning report is a separate scheduled shadow/research report and must not be mistaken for a completed broker-batch review.
+- PR #39's test-only fix has green checks on its latest head but remains open and unmerged.
+- PR #40 contains Phase 1 broker-evidence work and is intentionally a draft pending validation and review.
+
+## Completion rule
+
+Every unchecked item remains outstanding. If a phase is blocked by missing broker data, permissions, CI, or an owner decision, record the blocker and do not mark the phase complete.
