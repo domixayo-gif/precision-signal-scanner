@@ -55,7 +55,7 @@ Do not merge a stacked PR before its base PR. Re-check the head SHA and CI on ea
 - The bot-state branch had no batches archive directory when inspected, so closed-batch broker learning could not be verified from archived data.
 - Historical candle data was absent from the saved research report; the optional history download was disabled to avoid a second broker login.
 - The recorded Strategy E shadow sample was below break-even and negative in expectancy; it is not proof of a profitable edge.
-- The GitHub scanner workflow on main failed its test step on three batch/learning-gate tests, so its scanner-start step was skipped. PR #39 contains test-only corrections and had green CI, but had not been merged.
+- The watchdog ran at 2026-12-18 07:16 UTC and dispatched the scanner at 07:17 UTC, but the scanner workflow failed its test step on three batch/learning-gate tests, so its scanner-start step was skipped. No active main scanner run was found at the latest inspection. PR #39 contains test-only corrections and has green CI, but remains unmerged.
 - The latest scanner status available at inspection was timestamped 2026-12-17 20:09 UTC. Refresh before treating any account, AUTO, batch, or open-order field as current.
 
 ## Final acceptance
