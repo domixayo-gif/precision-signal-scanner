@@ -55,6 +55,15 @@ def _remote_store(path):
     token, repo = os.getenv("GITHUB_TOKEN", ""), os.getenv("GITHUB_REPOSITORY", "")
     return GitHubFileStore(token, repo, STATE_BRANCH, path) if token and repo else None
 
+
+def _save_versioned(store, payload):
+    """Save a shared snapshot only if its file version has not changed since the read."""
+    loader = getattr(store, "load_with_version", None)
+    if callable(loader):
+        _, version = loader()
+        return store.save(payload, expected_sha=version)
+    return store.save(payload)
+
 def remote_journal_configured():
     return bool(GITHUB_TOKEN or GITHUB_REPOSITORY)
 # The daily loss limit is NO LONGER a trading restriction (limit 0 = never blocks). Daily P/L is still recorded for information.
@@ -65,11 +74,23 @@ def _archive_batch(number, record):
     """Permanent copy of a closed batch (the learning system reads these). Raises on failure."""
     local = os.path.join(os.getenv("STATE_DIR", "state"), "batches")
     os.makedirs(local, exist_ok=True)
-    with open(os.path.join(local, f"batch-{number:04d}.json"), "w", encoding="utf-8") as handle:
-        json.dump(record, handle, separators=(",", ":"))
+    local_path = os.path.join(local, f"batch-{number:04d}.json")
+    if os.path.exists(local_path):
+        with open(local_path, encoding="utf-8") as handle:
+            existing = json.load(handle)
+        if existing != record:
+            raise RuntimeError(f"closed batch archive {number} already exists with different content")
+    else:
+        with open(local_path, "w", encoding="utf-8") as handle:
+            json.dump(record, handle, separators=(",", ":"))
     store = _remote_store(f"batches/batch-{number:04d}.json")
     if store is not None:
-        store.save(record)
+        existing, version = store.load_with_version()
+        if existing is not None:
+            if existing != record:
+                raise RuntimeError(f"remote closed batch archive {number} already exists with different content")
+            return True
+        store.save(record, expected_sha=version)
 
 
 # Persistent trading batches ($1 stake, -$20 / +$30 / 100 trades). State is shared on the bot-state branch so a restart
@@ -2110,7 +2131,7 @@ def publish_status():
         return
     def worker():
         try:
-            STATUS_STORE.save(build_status())
+            _save_versioned(STATUS_STORE, build_status())
         except Exception as exc:
             logging.warning("Could not publish status: %s", exc)
     threading.Thread(target=worker, daemon=True, name="status-publisher").start()
