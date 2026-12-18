@@ -16,11 +16,21 @@ def reconcile_batch_journal(batch_trades, journal):
     Journal context is never allowed to overwrite a different broker order/result.
     """
     repaired_links = repaired_results = checked = 0
+    seen_orders, seen_journals = set(), set()
     for batch_trade in batch_trades or []:
         state = str(batch_trade.get("state") or "").lower()
         if state == "not_placed":
             continue
         journal_id = str(batch_trade.get("journal_id") or "")
+        order_id = str(batch_trade.get("order_id") or "")
+        if order_id and order_id in seen_orders:
+            raise BatchJournalReconciliationError(f"duplicate broker order ID {order_id} in active batch state")
+        if journal_id and journal_id in seen_journals:
+            raise BatchJournalReconciliationError(f"journal ID {journal_id} is assigned to more than one batch trade")
+        if order_id:
+            seen_orders.add(order_id)
+        if journal_id:
+            seen_journals.add(journal_id)
         if not journal_id:
             raise BatchJournalReconciliationError(
                 f"batch trade {batch_trade.get('key') or batch_trade.get('order_id') or '?'} has no journal ID"
@@ -28,7 +38,6 @@ def reconcile_batch_journal(batch_trades, journal):
         row = journal.get_row(journal_id)
         if row is None:
             raise BatchJournalReconciliationError(f"journal row {journal_id} is missing from restored shards")
-        order_id = str(batch_trade.get("order_id") or "")
         journal_trade = row.get("trade") or {}
         if not order_id:
             if journal_trade.get("order_id"):
