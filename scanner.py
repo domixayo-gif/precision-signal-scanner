@@ -2052,6 +2052,9 @@ def publish_status():
 def publish_journal():
     """Save the signal journal locally and (with a GitHub token) to per-day files on the bot-state branch."""
     JOURNAL.expire_stale()
+    if GITHUB_TOKEN and GITHUB_REPOSITORY and (not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR):
+        logging.warning("Journal publication deferred: remote shards have not been restored; refusing to overwrite them.")
+        return
     if not JOURNAL.dirty:
         return
     def worker():
