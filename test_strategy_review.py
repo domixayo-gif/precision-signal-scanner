@@ -158,6 +158,22 @@ class ReviewTests(Env):
         self.assertTrue(ledger.verify()[0])
         self.assertEqual(sum(1 for r in ledger.records("overlay_event") if r["payload"]["event"] == "promoted"), 1)
 
+    def test_unlinked_forward_broker_trade_blocks_promotion(self):
+        self.put_batch(batch_record(1, "M"))
+        rows = journal(10, 3)
+        self.run_review(rows)
+        later = journal(14, 4, start=T0 + 10 * 86400)
+        combined = rows + later
+        batches = self.add_forward_batches(combined, "M", T0 + 10 * 86400, start_batch=2)
+        first_path = os.path.join(self.batches, f"batch-{batches[0]['batch']:04d}.json")
+        with open(first_path) as handle:
+            broken = json.load(handle)
+        broken["trades"][0]["journal_id"] = ""
+        self.put_batch(broken)
+        out = self.run_review(combined)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "overlay.json")))
+        self.assertTrue(any(f["verdict"] == "PENDING" and f.get("invalid_links", 0) > 0 for f in out["forward"]), out["forward"])
+
     def test_no_edge_means_no_validation_and_no_overlay(self):
         self.put_batch(batch_record(1, "M"))
         self.run_review(journal(10, 5, no_edge=True))
@@ -269,6 +285,14 @@ class StrategyELoopTests(Env):
         self.assertTrue(self.ledger().verify()[0])
         again = self.run_at(rows + later, T0 + 20 * self.DAY)                          # and it is not silently re-promoted
         self.assertFalse(os.path.exists(os.path.join(self.state, "overlay.json")), again)
+
+    def test_shadow_only_results_cannot_monitor_or_roll_back_a_promoted_filter(self):
+        rows = self.promote_e()
+        later = journal(14, 9, "E", start=T0 + 24 * self.DAY, bad_win=0.80)
+        combined = rows + later
+        out = self.run_at(combined, T0 + 38 * self.DAY)
+        self.assertEqual([m["verdict"] for m in out["monitored"]], ["MONITORING"])
+        self.assertTrue(os.path.exists(os.path.join(self.state, "overlay.json")))
 
     def test_too_few_forward_signals_means_monitoring_not_a_verdict(self):
         rows = self.promote_e()
