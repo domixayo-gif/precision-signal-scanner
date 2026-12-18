@@ -81,6 +81,22 @@ def render(r, ledger):
                             for regime, summary in regimes.items():
                                 L.append(f"  - {split_name} regime={regime}: {_sum_line(summary)}")
                 L.append("")
+        if pr.get("diagnostics"):
+            L += ["## Signal and no-trade diagnostics", "",
+                  "Counts are per strategy and asset. A rejected opportunity is not counted as a trade; no-trade days remain visible in the fair comparison above.", ""]
+            for strategy, assets in pr["diagnostics"].items():
+                considered = sum(v.get("candles_considered", 0) for v in assets.values())
+                emitted = sum(v.get("signals_emitted", 0) for v in assets.values())
+                no_signal = sum(v.get("no_signal", 0) for v in assets.values())
+                gaps = sum(v.get("non_contiguous_window", 0) + v.get("missing_next_candle", 0) for v in assets.values())
+                reasons = {}
+                for value in assets.values():
+                    for reason, count in value.get("rejections", {}).items():
+                        reasons[reason] = reasons.get(reason, 0) + count
+                L.append(f"- Strategy {strategy}: {considered} candles considered; {emitted} signals emitted; {no_signal} strategy rejections; {gaps} gap-related skips.")
+                for reason, count in sorted(reasons.items(), key=lambda item: -item[1])[:5]:
+                    L.append(f"  - {reason}: {count}")
+            L.append("")
         if pr["rejected_assets"]:
             L += ["Rejected market data:", ""] + [f"- {asset}: {reason}" for asset, reason in pr["rejected_assets"].items()] + [""]
     if "live_E" in r:
