@@ -141,6 +141,8 @@ LAST_HEARTBEAT = LAST_SCAN_STARTED = LAST_SCAN_FINISHED = 0
 LAST_ASSET_COUNT = LAST_SCAN_SCANNED = LAST_SCAN_TOTAL = LAST_SCAN_CANDIDATES = ASSET_CURSOR = 0
 LAST_SCAN_TIMED_OUT, LAST_SCAN_ERROR = False, ""
 LAST_REJECTIONS = {}
+LAST_SCAN_DECISIONS = []
+MAX_SCAN_DECISIONS = 100
 LAST_ASSET_DIAGNOSTIC = "Asset discovery has not run yet."
 LAST_ASSET_DISCOVERY_MODE = "NOT RUN"
 BROKER_ACTIVE_NAMES = {}
@@ -690,15 +692,28 @@ def send_signal(signal, manual=False):
         f"{'MANUAL SCAN — no trade placed.' if manual else 'AUTO MODE — PRACTICE order only.'}"
     )
 
+def _append_scan_decision(decisions, strategy, asset, status, reason="", signal=None):
+    """Keep a bounded per-asset record of the most recent scan decision."""
+    signal = signal or {}
+    decisions.append({
+        "ts": int(time.time()), "strategy": str(strategy).upper(), "asset": str(asset),
+        "status": str(status), "reason": str(reason or ""),
+        "direction": str(signal.get("direction") or ""),
+        "candle_time": signal.get("candle_time"),
+        "regime": str(signal.get("market_regime") or signal.get("regime") or ""),
+        "expiry_minutes": signal.get("expiry_minutes"),
+    })
+
+
 def scan_market(manual=False, auto_eligible=False, strategy=None, generation=None, auto_generation=None):
     global SCAN_IN_PROGRESS, ASSET_CURSOR, LAST_ASSET_COUNT, LAST_SCAN_FINISHED
     global LAST_SCAN_CANDIDATES, LAST_SCAN_SCANNED, LAST_SCAN_TOTAL, LAST_SCAN_TIMED_OUT
-    global LAST_SCAN_ERROR, LAST_REJECTIONS
+    global LAST_SCAN_ERROR, LAST_REJECTIONS, LAST_SCAN_DECISIONS
     strategy = str(strategy or ACTIVE_STRATEGY).upper()
     generation = STRATEGY_GENERATION if generation is None else int(generation)
     if strategy in ("M", "E", "F"):
         return scan_indicator_market(manual, auto_eligible, strategy, generation, auto_generation)
-    results, rejected = [], {}
+    results, rejected, decisions = [], {}, []
     scanned = attempted = total = 0
     timed_out, error_text = False, ""
     start = ASSET_CURSOR
