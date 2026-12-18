@@ -23,7 +23,7 @@ def render(r, ledger):
           f"- Safety invariants held: ${INVARIANTS['stake']:.2f} fixed stake, -${INVARIANTS['batch_loss_limit']:.0f} batch loss limit, +${INVARIANTS['batch_profit_target']:.0f} batch target, {INVARIANTS['batch_max_trades']}-trade cap, PRACTICE-only, no martingale, no real money.",
           f"- Memory: {r['counts']['signals']} signals, {r['counts']['outcomes']} outcomes, {r['counts']['live_trades']} live trades "
           f"({r['new_live_signals']} new live signals this cycle, {r['restored_signals']} restored from the mirror)",
-          f"- Baseline: `{r['baseline_id']}` ({r['baseline_status']})", ""]
+          f"- Research family: {r.get('research_family', 'Z')} (standalone Z-score research; not a live scanner strategy)", f"- Research baseline: `{r['baseline_id']}` ({r['baseline_status']})", ""]
     if r["changes"]:
         L += ["## What changed", ""] + [f"- {c}" for c in r["changes"]] + [""]
     else:
@@ -45,7 +45,7 @@ def render(r, ledger):
     else:
         L += ["## Data", "", "No candle history found yet. Run `python fetch_history.py` (read-only) so research can start.", ""]
     if "live_E" in r:
-        L += ["## Live signal record (Strategy E, 5-minute shadow outcomes)", "", f"- {_sum_line(r['live_E']['summary'])}",
+        L += ["## Journal-derived shadow record (Strategy E, 5-minute outcomes; not broker-confirmed trades)", "", f"- {_sum_line(r['live_E']['summary'])}",
               f"- Status {r['live_E']['status']}; deterioration {r['live_E_deterioration']['status']}", ""]
     a = r.get("analysis") or {}
     if a.get("losing_buckets") or a.get("threshold_leads"):
