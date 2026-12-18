@@ -54,6 +54,7 @@ Do not merge a stacked PR before its base PR. Re-check the head SHA and CI on ea
 - The saved bot-state heartbeat and batch snapshot previously inspected were stale; they do not prove current runtime health.
 - The bot-state branch had no batches archive directory when inspected, so closed-batch broker learning could not be verified from archived data.
 - Historical candle data was absent from the saved research report; the optional history download was disabled to avoid a second broker login.
+- Historical replay does not contain observed per-trade broker payout. The default is an 83% assumption; the fair comparison now stress-tests 70–90% scenarios, but actual payout history must be captured before promotion.
 - The recorded Strategy E shadow sample was below break-even and negative in expectancy; it is not proof of a profitable edge.
 - The daily loss tracker is configured with limit 0 (disabled). The -$20 batch loss stop is active in code, but a separate daily cap is not. Do not invent a daily cap; confirm the intended value before enabling one.
 - Restart latency is not guaranteed to stay under one minute after repeated crashes: supervisor backoff grows to 300 seconds, and the watchdog requires a 20-minute stale heartbeat plus a 25-minute-old run before classifying a hang. Review this against the owner's restart expectation before changing it.
