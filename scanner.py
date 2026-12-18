@@ -2121,7 +2121,8 @@ def main():
     journal_ready = load_remote_journal()
     if not journal_ready:
         telegram_send("⚠️ Saved signal journal could not be restored. AUTO orders are blocked until the journal is available; no untracked orders will be placed.")
-    startup_auto_note = "AUTO will resume automatically after PRACTICE verification." if AUTO_START_REQUESTED else "AUTO is OFF; send START AUTO to enable PRACTICE execution."
+    startup_auto_note = ("AUTO will resume after PRACTICE verification and journal restore." if journal_ready else
+                         "AUTO remains saved ON but is blocked until journal restore succeeds.") if AUTO_START_REQUESTED else "AUTO is OFF; send START AUTO to enable PRACTICE execution."
     telegram_send(f"🚀 IQ OPTION SCANNER STARTING\nSelected strategy: {strategy_label()}\nPRACTICE-only scanner is connecting. {startup_auto_note}\nSend STOP AUTO at any time to stop trading persistently.\nChoose B, M, E, or F at any time; switching turns AUTO OFF.\nManual SCAN MARKET sends signals only and never places trades.\nMax open exposure: 3 trades total, 1 per pair. A broker-confirmed session P/L report is sent when AUTO ends.")
     if BATCH.error:
         logging.error("BATCH STATE: %s. New orders are blocked until it can be read and saved.", BATCH.error)
