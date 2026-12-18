@@ -769,7 +769,6 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
                 timed_out = True
                 timeouts += 1
                 rejected["candle timeout"] = rejected.get("candle timeout", 0) + 1
-                _append_scan_decision(decisions, strategy, asset, "rejected", "candle timeout")
                 if timeouts >= 2 or not ensure_connection():
                     break
                 continue
@@ -800,7 +799,6 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
                         asset, initial_closed_count, len(closed), MIN_CLOSED_CANDLES
                     )
                     rejected["insufficient closed candles"] = rejected.get("insufficient closed candles", 0) + 1
-                    _append_scan_decision(decisions, strategy, asset, "rejected", "insufficient closed candles")
             if len(closed) >= MIN_CLOSED_CANDLES:
                 candidate, retest = build_entry_signal(asset, closed, CANDLE_SECONDS)
                 if candidate is None:
@@ -962,7 +960,6 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
             if IQ is None and not ensure_connection():
                 timed_out = True
                 rejected["connection/reconnect failed"] = rejected.get("connection/reconnect failed", 0) + 1
-                _append_scan_decision(decisions, strategy, asset, "rejected", "connection/reconnect failed")
                 break
             attempted += 1
             candles = fetch_candles(asset, timeframe=CANDLE_SECONDS, count=settings["lookback"])
@@ -1009,7 +1006,6 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
                     )
             if signal is None:
                 rejected[reason or "no valid setup"] = rejected.get(reason or "no valid setup", 0) + 1
-                _append_scan_decision(decisions, strategy, asset, "rejected", reason or "no valid setup")
             else:
                 signal.update({
                     "strategy": strategy, "generation": generation,
