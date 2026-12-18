@@ -56,19 +56,32 @@ def build_executed_evidence(batches, journal_rows):
             if state not in SETTLED_STATES:
                 continue
             order_id = str(raw.get("order_id") or "")
-            unique = order_id or str(raw.get("key") or "")
-            if unique in seen_orders:
-                duplicate_orders.append({"order_id": unique, "first_batch": seen_orders[unique],
+            # Only a real broker order ID is a deduplication key. Missing IDs are
+            # retained as separate unverified records rather than collapsing to "".
+            if order_id and order_id in seen_orders:
+                duplicate_orders.append({"order_id": order_id, "first_batch": seen_orders[order_id],
                                          "duplicate_batch": batch.get("batch")})
                 continue
-            seen_orders[unique] = batch.get("batch")
+            if order_id:
+                seen_orders[order_id] = batch.get("batch")
             jid = str(raw.get("journal_id") or "")
             row = journal.get(jid) if jid else None
-            link_status = "missing_journal_id" if not jid else "journal_row_missing" if row is None else "linked"
             journal_trade = (row or {}).get("trade") or {}
-            if row and journal_trade.get("order_id") and order_id and str(journal_trade["order_id"]) != order_id:
+            if not jid:
+                link_status = "missing_journal_id"
+            elif row is None:
+                link_status = "journal_row_missing"
+            elif not order_id:
+                link_status = "order_id_missing"
+            elif not journal_trade.get("order_id"):
+                link_status = "journal_order_id_missing"
+            elif str(journal_trade["order_id"]) != order_id:
                 link_status = "order_id_mismatch"
-                row = None  # never attach another order's market context to this broker result
+            else:
+                link_status = "linked"
+            if link_status != "linked":
+                # Never attach unverified journal context to a broker result.
+                row = None
                 journal_trade = {}
             actual = SETTLED_STATES[state]
             recorded = JOURNAL_STATES.get(str(journal_trade.get("outcome") or "").upper())
