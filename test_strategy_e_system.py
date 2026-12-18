@@ -367,6 +367,20 @@ class JournalPreOrderPersistenceTests(unittest.TestCase):
         self.assertTrue(scanner.JOURNAL_REMOTE_READY)
         self.assertTrue(stores[f"journal/{day}.json"].data["pending"][0]["trade"]["order_id"] == "broker-1")
 
+    def test_missing_batch_journal_row_blocks_auto_even_in_local_only_mode(self):
+        target = SignalJournal(os.path.join(tempfile.mkdtemp(), "target.json"), expiries=(2,), max_per_hour=0)
+        batch = {"journal_id": "missing-row", "order_id": "broker-1", "state": "open",
+                 "expiry": 2, "stake": 1.0, "profit": None, "reserved_at": "2026-12-18T10:00:00Z"}
+        with mock.patch.object(scanner, "BATCH", types.SimpleNamespace(current={"trades": [batch]})), \
+             mock.patch.object(scanner, "JOURNAL", target), \
+             mock.patch.object(scanner, "GITHUB_TOKEN", ""), \
+             mock.patch.object(scanner, "GITHUB_REPOSITORY", ""), \
+             mock.patch.object(scanner, "telegram_send", lambda *a, **k: True):
+            self.assertFalse(scanner.load_remote_journal())
+            self.assertFalse(scanner.set_auto(True, persist=False))
+        self.assertFalse(scanner.JOURNAL_REMOTE_READY)
+        self.assertIn("missing", scanner.JOURNAL_REMOTE_LOAD_ERROR)
+
     def test_auto_queue_is_blocked_when_remote_journal_is_not_ready(self):
         generation = scanner.AUTO_SESSION_GENERATION
         with mock.patch.object(scanner, "AUTO_MODE", True), mock.patch.object(scanner, "GITHUB_TOKEN", "token"), \
