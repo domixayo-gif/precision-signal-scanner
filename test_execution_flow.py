@@ -32,9 +32,17 @@ class FakeClient:
         return self.reply
 
 
+_SIGNAL_COUNTER = 0
+
+
 def signal(asset="EURUSD"):
-    return {"asset": asset, "direction": "call", "strategy": "F", "generation": scanner.STRATEGY_GENERATION,
-            "candle_time": int(time.time()) - 5, "expiry_minutes": 2, "price": 1.1}
+    global _SIGNAL_COUNTER
+    _SIGNAL_COUNTER += 1
+    sig = {"asset": asset, "direction": "call", "strategy": "F", "generation": scanner.STRATEGY_GENERATION,
+           "candle_time": int(time.time()) - 5 - _SIGNAL_COUNTER, "expiry_minutes": 2, "price": 1.1}
+    decision = types.SimpleNamespace(expiry=2, reason="test", source="test", avoid=False)
+    sig["journal_id"] = scanner.JOURNAL.record_signal(sig, {}, decision, 0.5, 1.1, "1m", force=True)
+    return sig
 
 
 class ExecutionFlowTests(unittest.TestCase):
@@ -158,6 +166,14 @@ class ExecutionFlowTests(unittest.TestCase):
         self.assertTrue(scanner.TRADE_EXPOSURE.can_open("EURUSD", time.time())[0])
         s = scanner.BATCH.summary()                       # unknown outcome = a counted, full-stake loss (never forgotten)
         self.assertEqual((s["accepted"], s["unverified"], s["net"], s["open"]), (1, 1, -1.0, 0))
+
+    def test_order_without_journal_id_is_refused_before_broker_call(self):
+        client = FakeClient(); scanner.IQ = client
+        sig = signal("EURUSD")
+        sig.pop("journal_id", None)
+        self.assertFalse(scanner.execute_signal(sig))
+        self.assertEqual(client.calls, [])
+        self.assertEqual(scanner.BATCH.summary()["accepted"], 0)
 
     def test_orders_off_places_nothing(self):
         scanner.AUTO_TRADING_ALLOWED = False
