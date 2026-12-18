@@ -67,6 +67,14 @@ class ObservabilityTests(unittest.TestCase):
         self.assertEqual(history["top_rejection_reasons"]["trend conflict"], 1)
         self.assertEqual(history["recent"][-1]["asset"], "GBPUSD")
 
+    def test_missing_order_ids_are_visible_as_data_quality_failures(self):
+        batch = {"batch": 9, "status": "closed", "trades": [
+            {"journal_id": "j1", "state": "won", "profit": 0.75, "strategy": "E"},
+        ]}
+        report = build_observability_report([batch], self.journal, now=self.now)
+        self.assertEqual(report["data_quality"]["missing_broker_order_id"], 1)
+        self.assertEqual(report["data_quality"]["journal_link_coverage"], 0.0)
+
     def test_missing_status_is_unavailable_not_guessed(self):
         report = build_observability_report(self.batches, self.journal, None, self.now)
         self.assertEqual(report["status_freshness"]["availability"], "unavailable")
