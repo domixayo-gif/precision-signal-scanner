@@ -157,6 +157,9 @@ class ReviewTests(Env):
         ledger = Ledger(os.path.join(self.state, "ledger.jsonl"))
         self.assertTrue(ledger.verify()[0])
         self.assertEqual(sum(1 for r in ledger.records("overlay_event") if r["payload"]["event"] == "promoted"), 1)
+        tested = [r["payload"] for r in ledger.records("overlay_event")
+                  if r["payload"].get("event") == "tested" and r["payload"].get("candidate_id") == hyp[0]["id"]]
+        self.assertEqual(len(tested), 1)  # forward trades must never be recycled into historical validation
 
     def test_unlinked_forward_broker_trade_blocks_promotion(self):
         self.put_batch(batch_record(1, "M"))
