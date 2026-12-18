@@ -224,7 +224,7 @@ class SignalJournal:
         """Persist a bounded, deduplicated per-asset scan acceptance/rejection event."""
         item = dict(decision or {})
         item["ts"] = int(item.get("ts") or self.clock())
-        identity = {k: item.get(k) for k in ("ts", "strategy", "asset", "status", "reason", "direction", "candle_time")}
+        identity = {k: item.get(k) for k in ("ts", "strategy", "asset", "status", "reason", "direction", "candle_time", "regime", "expiry_minutes")}
         did = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:24]
         item["id"] = did
         with self._lock:
