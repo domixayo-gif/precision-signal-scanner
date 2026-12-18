@@ -144,6 +144,7 @@ def run_cycle(cfg):
         out["deterioration"] = evaluation.detect_deterioration(trades, criteria)
         if out["deterioration"]["status"] == "DETERIORATING":
             ledger.append("deterioration_alert", {"version": base_id, "details": out["deterioration"]["reasons"]})
+    out["broker_confirmed"] = {strategy: store.broker_summary(strategy) for strategy in ("B", "M", "E", "F")}
     live = [o for o in store.observations(strategy="E", source="live_journal") if o["expiry"] == 2]
     if live:
         out["live_E"] = evaluation.evaluate(live, criteria)
