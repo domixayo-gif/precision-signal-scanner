@@ -783,6 +783,7 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
                 if candidate is None:
                     if retest.state.value == "retested":
                         rejected["first valid retest candle already passed; no late entry"] = rejected.get("first valid retest candle already passed; no late entry", 0) + 1
+                        _append_scan_decision(decisions, strategy, asset, "rejected", "first valid retest candle already passed; no late entry")
                     else:
                         reason = "; ".join(retest.reasons) if retest.reasons else retest.state.value
                         rejected[reason] = rejected.get(reason, 0) + 1
@@ -796,7 +797,6 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
                     trend_candles = fetch_candles(asset, timeframe=300, count=60)
                     if trend_candles is None:
                         rejected["5-minute trend data unavailable"] = rejected.get("5-minute trend data unavailable", 0) + 1
-                        _append_scan_decision(decisions, strategy, asset, "rejected", "5-minute trend data unavailable", candidate)
                         trend_candles = []
                     now = int(time.time())
                     closed_trend = [c for c in trend_candles
