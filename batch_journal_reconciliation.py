@@ -15,8 +15,24 @@ def reconcile_batch_journal(batch_trades, journal):
     Batch state is authoritative for accepted broker order IDs and settled net P/L.
     Journal context is never allowed to overwrite a different broker order/result.
     """
-    repaired_links = repaired_results = checked = 0
+    repaired_links = repaired_results = checked = unlinked_settled = 0
     seen_orders, seen_journals = set(), set()
+
+    def validate_unlinked_settlement(trade, order_id):
+        if not order_id:
+            raise BatchJournalReconciliationError("settled batch trade has no broker order ID")
+        try:
+            stake = float(trade.get("stake"))
+            expiry = int(trade.get("expiry") or 0)
+            profit = float(trade.get("profit"))
+        except (TypeError, ValueError):
+            raise BatchJournalReconciliationError(
+                f"settled batch trade {order_id} has incomplete stake, expiry, or realised net P/L"
+            )
+        if not isfinite(stake) or stake <= 0 or expiry <= 0 or not isfinite(profit):
+            raise BatchJournalReconciliationError(
+                f"settled batch trade {order_id} has invalid stake, expiry, or realised net P/L"
+            )
     for batch_trade in batch_trades or []:
         state = str(batch_trade.get("state") or "").lower()
         if state == "not_placed":
@@ -32,11 +48,24 @@ def reconcile_batch_journal(batch_trades, journal):
         if journal_id:
             seen_journals.add(journal_id)
         if not journal_id:
+            if state in SETTLED:
+                # A settled broker result with complete order/P&L evidence is safe to
+                # retain for execution accounting. It remains unlinked and is excluded
+                # from learning/promotion; an open trade without a journal must block.
+                validate_unlinked_settlement(batch_trade, order_id)
+                unlinked_settled += 1
+                checked += 1
+                continue
             raise BatchJournalReconciliationError(
                 f"batch trade {batch_trade.get('key') or batch_trade.get('order_id') or '?'} has no journal ID"
             )
         row = journal.get_row(journal_id)
         if row is None:
+            if state in SETTLED:
+                validate_unlinked_settlement(batch_trade, order_id)
+                unlinked_settled += 1
+                checked += 1
+                continue
             raise BatchJournalReconciliationError(f"journal row {journal_id} is missing from restored shards")
         journal_trade = row.get("trade") or {}
         if not order_id:
@@ -106,4 +135,5 @@ def reconcile_batch_journal(batch_trades, journal):
         elif state == "open" and (journal_trade.get("outcome") or journal_trade.get("net") is not None):
             raise BatchJournalReconciliationError(f"open batch trade {order_id} is already marked settled in the journal")
         checked += 1
-    return {"checked": checked, "repaired_order_links": repaired_links, "repaired_results": repaired_results}
+    return {"checked": checked, "repaired_order_links": repaired_links,
+            "repaired_results": repaired_results, "unlinked_settled": unlinked_settled}
