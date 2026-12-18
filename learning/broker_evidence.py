@@ -5,6 +5,7 @@ realised net profit. The signal journal supplies context only; its shadow result
 never allowed to overwrite a broker result.
 """
 from datetime import datetime, timezone
+import math
 
 SETTLED_STATES = {"won": "win", "lost": "loss", "draw": "draw"}
 JOURNAL_STATES = {"WIN": "win", "LOSS": "loss", "DRAW": "draw"}
@@ -95,8 +96,17 @@ def build_executed_evidence(batches, journal_rows):
             profit = raw.get("profit")
             try:
                 profit = float(profit) if profit is not None else None
+                if profit is not None and not math.isfinite(profit):
+                    profit = None
             except (TypeError, ValueError):
                 profit = None
+            stake = raw.get("stake")
+            try:
+                stake = float(stake) if stake is not None else None
+                if stake is not None and (not math.isfinite(stake) or stake <= 0):
+                    stake = None
+            except (TypeError, ValueError):
+                stake = None
             trades.append({
                 "batch": batch.get("batch"), "order_id": order_id, "journal_id": jid,
                 "strategy": str(raw.get("strategy") or (row or {}).get("strategy") or "").upper(),
@@ -104,7 +114,7 @@ def build_executed_evidence(batches, journal_rows):
                 "direction": str(raw.get("direction") or (row or {}).get("direction") or "").lower(),
                 "regime": str(raw.get("regime") or (row or {}).get("regime") or ""),
                 "hour": hour, "expiry": expiry, "state": state, "result": actual,
-                "stake": raw.get("stake"), "profit": profit, "ts": ts, "signal_ts": signal_ts,
+                "stake": stake, "profit": profit, "ts": ts, "signal_ts": signal_ts,
                 "conditions": (row or {}).get("conditions") or {},
                 "link_status": link_status, "journal_result": recorded,
                 "journal_result_mismatch": journal_mismatch,
