@@ -108,9 +108,12 @@ class SignalJournal:
                     if current is None or isinstance(current, dict) and current.get("result") is None:
                         shadow[expiry] = result
             elif key == "trade" and isinstance(value, dict):
-                current = existing.get("trade") or {}
-                if not current or (not current.get("outcome") and value.get("outcome")):
-                    existing["trade"] = dict(value)
+                current = dict(existing.get("trade") or {})
+                for trade_key, trade_value in value.items():
+                    if current.get(trade_key) in (None, "", {}) and trade_value not in (None, "", {}):
+                        current[trade_key] = trade_value
+                if current:
+                    existing["trade"] = current
             elif existing.get(key) in (None, "", {}) and value not in (None, "", {}):
                 existing[key] = value
         return existing
