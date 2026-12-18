@@ -31,6 +31,18 @@ class FairComparisonTests(unittest.TestCase):
         self.assertEqual(result["holdout"], ["loss"])
         self.assertEqual(result["purged_boundary_or_range"], 1)
 
+    def test_reports_no_trade_days_in_each_split(self):
+        day = 86400
+        signals = [
+            {"asset": "EURUSD", "ts": day, "shadow": {2: {"result": "win", "end_ts": day + 120}}},
+            {"asset": "EURUSD", "ts": 6 * day + 100, "shadow": {2: {"result": "loss", "end_ts": 6 * day + 220}}},
+            {"asset": "EURUSD", "ts": 9 * day + 100, "shadow": {2: {"result": "win", "end_ts": 9 * day + 220}}},
+        ]
+        result = _split_one(signals, 2, 0, 10 * day)
+        self.assertEqual(result["coverage"]["train"]["no_trade_days"], 5)
+        self.assertEqual(result["coverage"]["validation"]["no_trade_days"], 1)
+        self.assertEqual(result["coverage"]["holdout"]["no_trade_days"], 1)
+
     def test_all_strategies_are_compared_with_multiple_testing_adjustment(self):
         metadata = {"EURUSD": {"start_ts": 1000, "end_ts": 2000}}
         signals = [{"asset": "EURUSD", "ts": 1810, "shadow": {2: {"result": "win", "end_ts": 1900}}}]
