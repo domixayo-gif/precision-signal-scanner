@@ -5,6 +5,8 @@ on:
     paths:
       - "REDESIGN_ROADMAP.md"
       - "scanner.py"
+      - "supervisor.py"
+      - "test_supervisor.py"
       - "batch_manager.py"
       - "strategy_overlay.py"
       - "test_batch_manager.py"
