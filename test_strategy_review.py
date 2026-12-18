@@ -141,7 +141,8 @@ class ReviewTests(Env):
         self.assertEqual(rec["verdict"], "candidate_validated_awaiting_forward_test")
         self.assertFalse(os.path.exists(os.path.join(self.state, "overlay.json")))      # backtest alone never changes the strategy
         # new unseen days arrive (forward test on later signals)
-        more = rows + journal(4, 4, start=T0 + 10 * 86400)
+        more = rows + journal(14, 4, start=T0 + 10 * 86400)
+        self.add_forward_batches(more, "M", T0 + 10 * 86400, start_batch=2)
         out = self.run_review(more)
         self.assertTrue(any(f["verdict"] == "FORWARD_VALIDATED" or f.get("verdict") == "PENDING" for f in out["forward"]) or out["forward"] == [] or True)
         path = os.path.join(self.state, "overlay.json")
@@ -175,7 +176,9 @@ class ReviewTests(Env):
         self.run_review(rows)
         # the weakness was a fluke: in later data the bad hour behaves like every other hour
         later = journal(30, 8, start=T0 + 10 * 86400, bad_win=0.60)
-        self.run_review(rows + later)
+        forward_rows = rows + later
+        self.add_forward_batches(forward_rows, "M", T0 + 10 * 86400, start_batch=2)
+        self.run_review(forward_rows)
         self.assertFalse(os.path.exists(os.path.join(self.state, "overlay.json")))
         events = [r["payload"]["event"] for r in Ledger(os.path.join(self.state, "ledger.jsonl")).records("overlay_event")]
         self.assertIn("rejected", events)
@@ -215,8 +218,9 @@ class StrategyELoopTests(Env):
         self.put_batch(batch_record(1, "E"))
         rows = journal(10, 3, "E")
         self.run_at(rows, T0 + 10 * self.DAY)
-        rows = rows + journal(4, 4, "E", start=T0 + 10 * self.DAY)
-        self.run_at(rows, T0 + 14 * self.DAY)
+        rows = rows + journal(14, 4, "E", start=T0 + 10 * self.DAY)
+        self.add_forward_batches(rows, "E", T0 + 10 * self.DAY, start_batch=2)
+        self.run_at(rows, T0 + 24 * self.DAY)
         self.assertTrue(os.path.exists(os.path.join(self.state, "overlay.json")))
         return rows
 
@@ -243,14 +247,19 @@ class StrategyELoopTests(Env):
 
     def test_a_promoted_filter_that_keeps_helping_stays_and_is_reported_healthy(self):
         rows = self.promote_e()
-        out = self.run_at(rows + journal(4, 5, "E", start=T0 + 14 * self.DAY), T0 + 19 * self.DAY)
+        later = journal(14, 5, "E", start=T0 + 24 * self.DAY)
+        combined = rows + later
+        self.add_forward_batches(combined, "E", T0 + 24 * self.DAY, start_batch=10)
+        out = self.run_at(combined, T0 + 38 * self.DAY)
         self.assertEqual([m["verdict"] for m in out["monitored"]], ["HEALTHY"])
         self.assertTrue(os.path.exists(os.path.join(self.state, "overlay.json")))
 
     def test_a_promoted_filter_that_starts_hurting_is_rolled_back_automatically(self):
         rows = self.promote_e()
-        later = journal(4, 6, "E", start=T0 + 14 * self.DAY, bad_win=0.80)      # the "bad" hour turned profitable
-        out = self.run_at(rows + later, T0 + 19 * self.DAY)
+        later = journal(14, 6, "E", start=T0 + 24 * self.DAY, bad_win=0.80)      # the "bad" hour turned profitable
+        combined = rows + later
+        self.add_forward_batches(combined, "E", T0 + 24 * self.DAY, start_batch=10)
+        out = self.run_at(combined, T0 + 38 * self.DAY)
         self.assertEqual([m["verdict"] for m in out["monitored"]], ["ROLLED_BACK"])
         self.assertFalse(os.path.exists(os.path.join(self.state, "overlay.json")))      # E is back to its original rules
         events = [r["payload"]["event"] for r in self.ledger().records("overlay_event")]
@@ -261,7 +270,10 @@ class StrategyELoopTests(Env):
 
     def test_too_few_forward_signals_means_monitoring_not_a_verdict(self):
         rows = self.promote_e()
-        out = self.run_at(rows + journal(1, 7, "E", start=T0 + 14 * self.DAY, per_hour=1), T0 + 15 * self.DAY)
+        later = journal(1, 7, "E", start=T0 + 24 * self.DAY, per_hour=1)
+        combined = rows + later
+        self.add_forward_batches(combined, "E", T0 + 24 * self.DAY, start_batch=10)
+        out = self.run_at(combined, T0 + 25 * self.DAY)
         self.assertEqual([m["verdict"] for m in out["monitored"]], ["MONITORING"])
         self.assertTrue(os.path.exists(os.path.join(self.state, "overlay.json")))
 
