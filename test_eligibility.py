@@ -71,6 +71,21 @@ class StrategyEligibilityTests(unittest.TestCase):
         self.assertEqual(result["status"], "forward_testing")
         self.assertLess(result["data_quality"]["link_coverage"], 1.0)
 
+    def test_unlinked_losses_cannot_suspend_strategy_or_inflate_eligibility_sample(self):
+        rows = make_trades(result="win")
+        unlinked_losses = make_trades(100, result="loss")
+        for row in unlinked_losses:
+            row["link_status"] = "missing_journal_id"
+            row["journal_id"] = ""
+        result = evaluate_strategy(rows + unlinked_losses, is_incumbent=True)
+        self.assertEqual(result["status"], "forward_testing")
+        self.assertEqual(result["summary"]["n"], 200)
+        self.assertGreater(result["summary"]["expectancy"], 0)
+        self.assertEqual(result["data_quality"]["total"], 300)
+        self.assertEqual(result["data_quality"]["linked"], 200)
+        self.assertEqual(result["data_quality"]["link_coverage"], 200 / 300)
+        self.assertTrue(any("quarantined" in reason for reason in result["reasons"]))
+
     def test_single_asset_session_and_regime_is_not_stable(self):
         rows = make_trades()
         for row in rows:
