@@ -412,7 +412,10 @@ def review_strategy(ledger, state_dir, batches, rows, strategy, batch_number, cr
     result["broker_evidence"] = evidence["by_strategy"].get(strategy, {})
     result["duplicate_broker_orders"] = evidence["duplicate_orders"]
     result["candidate_test_basis"] = "shadow candle outcomes; broker-confirmed results are reported separately and remain authoritative for executed-trade performance"
-    result["loss_concentrations"] = loss_concentrations(trades, criteria.payout)
+    # Unlinked settled orders remain visible in broker-performance reporting, but cannot
+    # steer learning hypotheses. Only trades reconciled to a unique journal signal count.
+    linked_trades = [t for t in trades if t.get("link_status") == "linked"]
+    result["loss_concentrations"] = loss_concentrations(linked_trades, criteria.payout)
     batch_trades = [t for t in trades if t.get("batch") == batch_number]
     profit = round(sum(float(t["profit"]) for t in batch_trades if t.get("profit") is not None), 2)
     result["batch_trades"] = {"n": len(batch_trades), "wins": sum(t["result"] == "win" for t in batch_trades),
