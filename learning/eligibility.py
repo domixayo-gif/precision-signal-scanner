@@ -69,11 +69,18 @@ def evaluate_strategy(trades, payout=0.83, criteria=None, duplicate_orders=0, ma
     """Determine eligibility from settled broker P/L, statistical edge and cross-market stability."""
     from learning.criteria import Criteria
     criteria = criteria or Criteria(payout=payout)
-    rows = [t for t in trades if t.get("result") in ("win", "loss", "draw")]
+    all_rows = [t for t in trades if t.get("result") in ("win", "loss", "draw")]
+    # Unlinked broker results are retained in evidence reports but quarantined from
+    # eligibility statistics, suspension thresholds, and incumbent comparisons.
+    rows = [t for t in all_rows if t.get("link_status") == "linked" and
+            bool(t.get("journal_id")) and bool(t.get("order_id"))]
+    unlinked_count = len(all_rows) - len(rows)
     total = _summary(rows)
-    linked = sum(t.get("link_status") == "linked" and bool(t.get("journal_id")) and bool(t.get("order_id")) for t in rows)
+    linked = len(rows)
     journal_mismatches = sum(bool(t.get("journal_result_mismatch")) for t in rows)
     missing_profit = sum(t.get("profit") is None for t in rows)
+    incumbent_rows = [t for t in (incumbent_trades or [])
+                       if t.get("link_status") == "linked" and bool(t.get("journal_id")) and bool(t.get("order_id"))]
     assets = _group_summary(rows, lambda t: t.get("asset") or "unknown")
     sessions = _group_summary(rows, lambda t: _session(t.get("hour", 0)))
     regimes = _group_summary(rows, lambda t: t.get("regime") or "unknown")
@@ -87,13 +94,13 @@ def evaluate_strategy(trades, payout=0.83, criteria=None, duplicate_orders=0, ma
     be = breakeven_win_rate(criteria.payout)
     daily = _daily(rows)
     days = len(daily)
-    data_quality = (bool(rows) and linked == len(rows) and not journal_mismatches and not missing_profit and not duplicate_orders)
+    data_quality = (bool(all_rows) and unlinked_count == 0 and not journal_mismatches and not missing_profit and not duplicate_orders)
     no_trade_delta, no_trade_p, no_trade_lo, no_trade_hi = stats.day_block_bootstrap_delta(daily, {})
     incumbent_comparison = None
     if is_incumbent:
         incumbent_comparison = {"status": "incumbent", "common_days": days, "delta_expectancy": 0.0}
     elif incumbent_trades is not None:
-        incumbent_daily = _daily(incumbent_trades)
+        incumbent_daily = _daily(incumbent_rows)
         common_days = sorted(set(daily) & set(incumbent_daily))
         if len(common_days) >= 5:
             delta, p_value, lo, hi = stats.day_block_bootstrap_delta(
@@ -126,8 +133,10 @@ def evaluate_strategy(trades, payout=0.83, criteria=None, duplicate_orders=0, ma
         if eligible:
             status = "eligible"
             reasons = ["broker evidence, sample size, multi-day coverage, positive net expectancy versus no-trade, confidence, drawdown, stability and incumbent-comparison gates passed; owner review still required"]
-        elif total["n"]:
+        elif total["n"] or unlinked_count:
             status = "forward_testing"
+            if unlinked_count:
+                reasons.append(f"{unlinked_count} unlinked broker trades quarantined from eligibility statistics")
             if total["n"] < MIN_ELIGIBLE_TRADES:
                 reasons.append(f"{total['n']} settled trades; need at least {MIN_ELIGIBLE_TRADES}")
             if days < MIN_ELIGIBLE_DAYS:
@@ -152,7 +161,7 @@ def evaluate_strategy(trades, payout=0.83, criteria=None, duplicate_orders=0, ma
             status = "research_only"
             reasons = ["no settled broker-confirmed trades"]
     return {"status": status, "reasons": reasons, "summary": total,
-            "data_quality": {"linked": linked, "total": len(rows), "link_coverage": linked / len(rows) if rows else 0.0,
+            "data_quality": {"linked": linked, "total": len(all_rows), "link_coverage": linked / len(all_rows) if all_rows else 0.0,
                              "journal_result_mismatches": journal_mismatches, "missing_realised_net": missing_profit,
                              "duplicate_orders": duplicate_orders},
             "stability": {"assets": assets, "sessions_utc": sessions, "regimes": regimes,
