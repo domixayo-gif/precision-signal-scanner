@@ -83,6 +83,7 @@ class StrategyEligibilityTests(unittest.TestCase):
         self.assertGreater(result["summary"]["expectancy"], 0)
         self.assertEqual(result["data_quality"]["total"], 300)
         self.assertEqual(result["data_quality"]["linked"], 200)
+        self.assertEqual(result["data_quality"]["unlinked_quarantined"], 100)
         self.assertEqual(result["data_quality"]["link_coverage"], 200 / 300)
         self.assertTrue(any("quarantined" in reason for reason in result["reasons"]))
 
