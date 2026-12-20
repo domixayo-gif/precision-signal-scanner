@@ -61,6 +61,15 @@ class JournalPersistenceTests(unittest.TestCase):
         self.assertEqual({row["asset"] for row in persisted["pending"]}, {"EURUSD", "GBPUSD"})
         self.assertFalse(local.dirty)
 
+    def test_decision_only_shard_is_published(self):
+        local = self.journal("decisions")
+        local.record_decision({"ts": 1_800_000_000, "strategy": "E", "asset": "EURUSD",
+                               "status": "rejected", "reason": "trend conflict"})
+        store = VersionedJournalStore()
+        publish_shards(local, [("2027-01-15", store)])
+        self.assertEqual(len(store.data["decisions"]), 1)
+        self.assertEqual(store.data["decisions"][0]["reason"], "trend conflict")
+
     def test_concurrent_shard_change_refuses_stale_overwrite_and_keeps_local_copy_dirty(self):
         local, remote = self.journal("local"), self.journal("remote")
         record(local, "EURUSD", 1)

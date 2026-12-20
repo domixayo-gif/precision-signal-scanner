@@ -66,7 +66,8 @@ def render(r, ledger):
         fair = pr.get("fair_comparison", {})
         if fair.get("markets"):
             L += ["## Fair production-strategy comparison (common instruments and dates)", "",
-                  f"- Method: {fair.get('method')}. Final holdout p-values use {fair.get('multiple_testing_correction')} across {fair.get('tests_adjusted_for')} strategy/expiry tests per market class.",
+                  f"- Method: {fair.get('method')}. Final holdout p-values use {fair.get('multiple_testing_correction')} across {fair.get('tests_adjusted_for')} strategy/expiry/payout/market-class tests in this replay.",
+                  "- Historical payout is not recorded in the candle source; holdout expectancy is stress-tested at 70%, 75%, 80%, 83%, 85%, and 90% payout assumptions. These are scenarios, not observed payouts.",
                   "- Boundary-crossing trades are purged; train, validation and final holdout results are reported separately. No strategy is promoted from this comparison.", ""]
             for market, block in fair["markets"].items():
                 window = block["common_window"]
@@ -80,6 +81,9 @@ def render(r, ledger):
                         for split_name, regimes in split["by_regime"].items():
                             for regime, summary in regimes.items():
                                 L.append(f"  - {split_name} regime={regime}: {_sum_line(summary)}")
+                        for payout, scenario in split.get("payout_sensitivity", {}).items():
+                            summary, luck = scenario["summary"], scenario["luck"]
+                            L.append(f"  - Holdout payout {payout}: {_sum_line(summary)}; adjusted p={luck['p_value_adjusted']} (n={luck['n']}).")
                 L.append("")
         if pr.get("diagnostics"):
             L += ["## Signal and no-trade diagnostics", "",

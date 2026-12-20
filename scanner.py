@@ -14,6 +14,7 @@ from risk_limits import DailyLossTracker
 from batch_manager import BatchManager, BATCH_STAKE, BATCH_LOSS_LIMIT, BATCH_PROFIT_TARGET, BATCH_MAX_TRADES
 import strategy_overlay
 import journal_persistence
+from batch_journal_reconciliation import reconcile_batch_journal
 import uuid
 from remote_state import GitHubFileStore
 from momentum_strategy import calculate_signal as calculate_momentum_signal
@@ -44,16 +45,25 @@ def select_breakout_expiry(direction, trend_5m, trend_15m, strong_15m=False):
 
 # PURE BREAKOUT & RETEST — PRACTICE ONLY.
 BOT_NAME = "Breakout & Retest IQ Option Scanner"
-# Orders are placed ONLY when the environment variable ORDER_EXECUTION=demo is set.
-# Default (unset) = scan and alert only; no orders, even if AUTO was saved as ON.
+# DEMO order execution is enabled when ORDER_EXECUTION is unset or "demo"; set "off" to disable orders.
+# The batch manager is PRACTICE-only and every order still requires broker-verified PRACTICE mode.
 AUTO_TRADING_ALLOWED = order_execution_enabled()
-ACCOUNT = load_account_config(os.environ)   # PRACTICE unless the owner fully authorizes REAL (see LIVE_TRADING.md)
+ACCOUNT = load_account_config(os.environ)   # PRACTICE by default; batch_manager.PRACTICE_ONLY blocks REAL orders.
 ACCOUNT_MODE, ACCOUNT_LABEL = ACCOUNT.mode, ACCOUNT.label
 STAKE, EXPIRY_MINUTES, CANDLE_SECONDS, LOOKBACK_CANDLES = ACCOUNT.stake, 2, 60, 60
 STATE_BRANCH = os.getenv("STATE_BRANCH", "bot-state")
 def _remote_store(path):
     token, repo = os.getenv("GITHUB_TOKEN", ""), os.getenv("GITHUB_REPOSITORY", "")
     return GitHubFileStore(token, repo, STATE_BRANCH, path) if token and repo else None
+
+
+def _save_versioned(store, payload):
+    """Save a shared snapshot only if its file version has not changed since the read."""
+    loader = getattr(store, "load_with_version", None)
+    if callable(loader):
+        _, version = loader()
+        return store.save(payload, expected_sha=version)
+    return store.save(payload)
 
 def remote_journal_configured():
     return bool(GITHUB_TOKEN or GITHUB_REPOSITORY)
@@ -65,11 +75,23 @@ def _archive_batch(number, record):
     """Permanent copy of a closed batch (the learning system reads these). Raises on failure."""
     local = os.path.join(os.getenv("STATE_DIR", "state"), "batches")
     os.makedirs(local, exist_ok=True)
-    with open(os.path.join(local, f"batch-{number:04d}.json"), "w", encoding="utf-8") as handle:
-        json.dump(record, handle, separators=(",", ":"))
+    local_path = os.path.join(local, f"batch-{number:04d}.json")
+    if os.path.exists(local_path):
+        with open(local_path, encoding="utf-8") as handle:
+            existing = json.load(handle)
+        if existing != record:
+            raise RuntimeError(f"closed batch archive {number} already exists with different content")
+    else:
+        with open(local_path, "w", encoding="utf-8") as handle:
+            json.dump(record, handle, separators=(",", ":"))
     store = _remote_store(f"batches/batch-{number:04d}.json")
     if store is not None:
-        store.save(record)
+        existing, version = store.load_with_version()
+        if existing is not None:
+            if existing != record:
+                raise RuntimeError(f"remote closed batch archive {number} already exists with different content")
+            return True
+        store.save(record, expected_sha=version)
 
 
 # Persistent trading batches ($1 stake, -$20 / +$30 / 100 trades). State is shared on the bot-state branch so a restart
@@ -141,6 +163,8 @@ LAST_HEARTBEAT = LAST_SCAN_STARTED = LAST_SCAN_FINISHED = 0
 LAST_ASSET_COUNT = LAST_SCAN_SCANNED = LAST_SCAN_TOTAL = LAST_SCAN_CANDIDATES = ASSET_CURSOR = 0
 LAST_SCAN_TIMED_OUT, LAST_SCAN_ERROR = False, ""
 LAST_REJECTIONS = {}
+LAST_SCAN_DECISIONS = []
+MAX_SCAN_DECISIONS = 100
 LAST_ASSET_DIAGNOSTIC = "Asset discovery has not run yet."
 LAST_ASSET_DISCOVERY_MODE = "NOT RUN"
 BROKER_ACTIVE_NAMES = {}
@@ -230,7 +254,7 @@ def persist_signal_before_order(signal):
     if not jid:
         return False
     try:
-        if remote_journal_configured() and (not GITHUB_TOKEN or not GITHUB_REPOSITORY or not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR):
+        if not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR:
             logging.error("Refusing order: remote signal journal was not restored successfully: %s", JOURNAL_REMOTE_LOAD_ERROR or "load not complete")
             return False
         with JOURNAL_PUBLISH_LOCK:
@@ -273,7 +297,7 @@ def queue_auto_signal(signal, expected_generation=None):
     with STATE_LOCK:
         if (not AUTO_MODE or expected_generation is None
                 or expected_generation != AUTO_SESSION_GENERATION
-                or (remote_journal_configured() and (not GITHUB_TOKEN or not GITHUB_REPOSITORY or not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR))):
+                or not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR):
             return False
         queued = dict(signal)
         queued["_auto_generation"] = expected_generation
@@ -690,15 +714,30 @@ def send_signal(signal, manual=False):
         f"{'MANUAL SCAN — no trade placed.' if manual else 'AUTO MODE — PRACTICE order only.'}"
     )
 
+def _append_scan_decision(decisions, strategy, asset, status, reason="", signal=None):
+    """Keep a bounded per-asset record of the most recent scan decision."""
+    signal = signal or {}
+    item = {
+        "ts": int(time.time()), "strategy": str(strategy).upper(), "asset": str(asset),
+        "status": str(status), "reason": str(reason or ""),
+        "direction": str(signal.get("direction") or ""),
+        "candle_time": signal.get("candle_time"),
+        "regime": str(signal.get("market_regime") or signal.get("regime") or ""),
+        "expiry_minutes": signal.get("expiry_minutes"),
+    }
+    decisions.append(item)
+    JOURNAL.record_decision(item)
+
+
 def scan_market(manual=False, auto_eligible=False, strategy=None, generation=None, auto_generation=None):
     global SCAN_IN_PROGRESS, ASSET_CURSOR, LAST_ASSET_COUNT, LAST_SCAN_FINISHED
     global LAST_SCAN_CANDIDATES, LAST_SCAN_SCANNED, LAST_SCAN_TOTAL, LAST_SCAN_TIMED_OUT
-    global LAST_SCAN_ERROR, LAST_REJECTIONS
+    global LAST_SCAN_ERROR, LAST_REJECTIONS, LAST_SCAN_DECISIONS
     strategy = str(strategy or ACTIVE_STRATEGY).upper()
     generation = STRATEGY_GENERATION if generation is None else int(generation)
     if strategy in ("M", "E", "F"):
         return scan_indicator_market(manual, auto_eligible, strategy, generation, auto_generation)
-    results, rejected = [], {}
+    results, rejected, decisions = [], {}, []
     scanned = attempted = total = 0
     timed_out, error_text = False, ""
     start = ASSET_CURSOR
@@ -766,9 +805,11 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
                 if candidate is None:
                     if retest.state.value == "retested":
                         rejected["first valid retest candle already passed; no late entry"] = rejected.get("first valid retest candle already passed; no late entry", 0) + 1
+                        _append_scan_decision(decisions, strategy, asset, "rejected", "first valid retest candle already passed; no late entry")
                     else:
                         reason = "; ".join(retest.reasons) if retest.reasons else retest.state.value
                         rejected[reason] = rejected.get(reason, 0) + 1
+                        _append_scan_decision(decisions, strategy, asset, "rejected", reason)
                 else:
                     candidate.update({"strategy": "B", "generation": generation,
                                       "expiry_minutes": 2,
@@ -789,6 +830,7 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
                     if trend != required_trend:
                         reason = "5-minute trend unclear/sideways" if trend == "sideways" else "1-minute setup disagrees with 5-minute trend"
                         rejected[reason] = rejected.get(reason, 0) + 1
+                        _append_scan_decision(decisions, strategy, asset, "rejected", reason, candidate)
                         logging.info("Trend filter blocked %s %s: 5m trend=%s required=%s",
                                      asset, candidate["direction"].upper(), trend, required_trend)
                     else:
@@ -799,8 +841,10 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
                         age = time.time() - stamp
                         if age > MAX_SIGNAL_AGE_SECONDS or age < -5:
                             rejected["first retest signal stale"] = rejected.get("first retest signal stale", 0) + 1
+                            _append_scan_decision(decisions, strategy, asset, "rejected", "first retest signal stale", candidate)
                         elif not annotate_signal(candidate, strategy, closed, closed_trend, candles, "1m+5m", require_journal=(AUTO_MODE and not manual)):
                             rejected["evidence: regime below break-even"] = rejected.get("evidence: regime below break-even", 0) + 1
+                            _append_scan_decision(decisions, strategy, asset, "rejected", candidate.get("expiry_reason") or "evidence: regime below break-even", candidate)
                         elif manual:
                             candidate["entry_time"] = max(int(time.time()), stamp)
                             signal_key = f"{strategy}:{asset}"
@@ -809,17 +853,26 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
                                 MANUAL_SIGNAL_SENT_BY_ASSET[signal_key] = str(stamp)
                                 if len(results) <= TOP_SIGNALS:
                                     send_signal(candidate, manual=True)
+                                _append_scan_decision(decisions, strategy, asset, "reported_manual", "valid setup reported; no order", candidate)
                             else:
                                 rejected["setup already reported"] = rejected.get("setup already reported", 0) + 1
+                                _append_scan_decision(decisions, strategy, asset, "rejected", "setup already reported", candidate)
                         elif LAST_SIGNAL_BY_ASSET.get(f"{strategy}:{asset}") != str(stamp):
                             results.append(candidate)
                             if (auto_eligible and AUTO_MODE and strategy == ACTIVE_STRATEGY
                                     and generation == STRATEGY_GENERATION):
                                 # Submit fresh setups through the main loop immediately,
                                 # without waiting for the remaining symbols in this batch.
-                                queue_auto_signal(candidate, auto_generation)
+                                queued = queue_auto_signal(candidate, auto_generation)
+                                _append_scan_decision(decisions, strategy, asset, "queued_for_execution" if queued else "candidate_not_queued",
+                                                      "" if queued else "AUTO queue refused", candidate)
                                 logging.info("Fresh first-retest setup queued for immediate execution: %s %s (5m trend=%s)",
                                              asset, candidate["direction"].upper(), trend)
+                            else:
+                                _append_scan_decision(decisions, strategy, asset, "valid_candidate", "not auto-eligible in this scan", candidate)
+                        else:
+                            _append_scan_decision(decisions, strategy, asset, "rejected", "signal already handled", candidate)
+                            rejected["signal already handled"] = rejected.get("signal already handled", 0) + 1
             if index % PROGRESS_EVERY == 0:
                 logging.info("Scan progress %d/%d; valid first retests=%d", index, len(batch), len(results))
             time.sleep(REQUEST_PAUSE_SECONDS)
@@ -834,6 +887,7 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
         LAST_SCAN_SCANNED, LAST_SCAN_TOTAL = scanned, total
         LAST_SCAN_TIMED_OUT, LAST_SCAN_ERROR = timed_out, error_text
         LAST_REJECTIONS = dict(sorted(rejected.items(), key=lambda item: item[1], reverse=True)[:8])
+        LAST_SCAN_DECISIONS = decisions[-MAX_SCAN_DECISIONS:]
         logging.info("Breakout/retest scan finished: scanned=%d/%d valid_retests=%d timeout=%s error=%s",
                      scanned, total, len(results), timed_out, error_text or "none")
         logging.info("Top rejection reasons (B): %s", "; ".join(f"{k}: {v}" for k, v in list(LAST_REJECTIONS.items())[:4]) or "none")
@@ -879,9 +933,9 @@ def send_indicator_signal(signal, manual=False):
 
 def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_generation=None):
     global SCAN_IN_PROGRESS, ASSET_CURSOR, LAST_ASSET_COUNT, LAST_SCAN_FINISHED, LAST_SCAN_CANDIDATES
-    global LAST_SCAN_SCANNED, LAST_SCAN_TOTAL, LAST_SCAN_TIMED_OUT, LAST_SCAN_ERROR, LAST_REJECTIONS
+    global LAST_SCAN_SCANNED, LAST_SCAN_TOTAL, LAST_SCAN_TIMED_OUT, LAST_SCAN_ERROR, LAST_REJECTIONS, LAST_SCAN_DECISIONS
     settings = STRATEGY_SETTINGS[strategy]
-    results, rejected = [], {}
+    results, rejected, decisions = [], {}, []
     scanned = attempted = total = 0
     timed_out, error_text = False, ""
     start = ASSET_CURSOR
@@ -914,6 +968,7 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
                 timed_out = True
                 timeouts += 1
                 rejected["candle timeout"] = rejected.get("candle timeout", 0) + 1
+                _append_scan_decision(decisions, strategy, asset, "rejected", "candle timeout")
                 if timeouts >= 2 or not ensure_connection():
                     break
                 continue
@@ -965,25 +1020,34 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
                              strategy, asset, str(signal.get("direction", "")).upper(), age)
                 if age > MAX_SIGNAL_AGE_SECONDS or age < -5:
                     rejected["signal candle is stale"] = rejected.get("signal candle is stale", 0) + 1
+                    _append_scan_decision(decisions, strategy, asset, "rejected", "signal candle is stale", signal)
                 elif not annotate_signal(signal, strategy, closed, closed_trend, candles, "1m" if strategy == "M" else "1m+5m", require_journal=(AUTO_MODE and not manual)):
                     rejected["evidence: regime below break-even"] = rejected.get("evidence: regime below break-even", 0) + 1
+                    _append_scan_decision(decisions, strategy, asset, "rejected", signal.get("expiry_reason") or "evidence: regime below break-even", signal)
                 elif manual:
                     if MANUAL_SIGNAL_SENT_BY_ASSET.get(signal_key) != str(stamp):
                         results.append(signal)
                         MANUAL_SIGNAL_SENT_BY_ASSET[signal_key] = str(stamp)
                         if len(results) <= TOP_SIGNALS:
                             send_indicator_signal(signal, manual=True)
+                        _append_scan_decision(decisions, strategy, asset, "reported_manual", "valid setup reported; no order", signal)
                     else:
                         rejected["setup already reported"] = rejected.get("setup already reported", 0) + 1
+                        _append_scan_decision(decisions, strategy, asset, "rejected", "setup already reported", signal)
                 elif LAST_SIGNAL_BY_ASSET.get(signal_key) != str(stamp):
                     results.append(signal)
                     if (auto_eligible and AUTO_MODE and strategy == ACTIVE_STRATEGY
                             and generation == STRATEGY_GENERATION):
-                        queue_auto_signal(signal, auto_generation)
+                        queued = queue_auto_signal(signal, auto_generation)
+                        _append_scan_decision(decisions, strategy, asset, "queued_for_execution" if queued else "candidate_not_queued",
+                                              "" if queued else "AUTO queue refused", signal)
                         logging.info("%s signal queued for immediate PRACTICE execution: %s %s",
                                      strategy, asset, signal["direction"].upper())
+                    else:
+                        _append_scan_decision(decisions, strategy, asset, "valid_candidate", "not auto-eligible in this scan", signal)
                 else:
                     rejected["signal already handled"] = rejected.get("signal already handled", 0) + 1
+                    _append_scan_decision(decisions, strategy, asset, "rejected", "signal already handled", signal)
             if index % PROGRESS_EVERY == 0:
                 logging.info("%s scan progress %d/%d; candidates=%d",
                              strategy, index, len(batch), len(results))
@@ -999,6 +1063,7 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
         LAST_SCAN_SCANNED, LAST_SCAN_TOTAL = scanned, total
         LAST_SCAN_TIMED_OUT, LAST_SCAN_ERROR = timed_out, error_text
         LAST_REJECTIONS = dict(sorted(rejected.items(), key=lambda item: item[1], reverse=True)[:8])
+        LAST_SCAN_DECISIONS = decisions[-MAX_SCAN_DECISIONS:]
         if strategy == "E":
             try:
                 EMA_TRADE_HISTORY.record_scan_summary(
@@ -1192,7 +1257,7 @@ def batch_housekeeping():
                 if telegram_send(BATCH.build_report()):
                     BATCH.mark_report_sent()
             elif (AUTO_START_REQUESTED and not AUTO_MODE and AUTO_TRADING_ALLOWED and ACCOUNT_MODE == "PRACTICE"
-                  and (not remote_journal_configured() or (GITHUB_TOKEN and GITHUB_REPOSITORY and JOURNAL_REMOTE_READY and not JOURNAL_REMOTE_LOAD_ERROR))
+                  and JOURNAL_REMOTE_READY and not JOURNAL_REMOTE_LOAD_ERROR
                   and not STRATEGY_SETTINGS.get(ACTIVE_STRATEGY, {}).get("signal_only")):
                 # Never roll into another batch until the previous batch's complete learning
                 # workflow has finished and its resulting filter is loaded into memory.
@@ -1231,7 +1296,7 @@ def _track_order_result(client, order_id, asset, direction, stake, expiry_minute
             client, order_id, lock=client_api_lock(client),
             timeout=expiry_minutes * 60 + RESULT_EXTRA_WAIT_SECONDS)
     except Exception as exc:
-        DAILY.record_assumed_loss(stake)
+        DAILY.record_assumed_loss(stake, event_id=f"order:{order_id}")
         BATCH.record_unverified(order_id)   # unknown result counts as a full loss of the stake
         JOURNAL.record_trade_result(order_id, "UNVERIFIED", None)
         with STATE_LOCK:
@@ -1247,7 +1312,7 @@ def _track_order_result(client, order_id, asset, direction, stake, expiry_minute
         telegram_send(f"⚠️ RESULT NOT VERIFIED\nOrder {order_id} ({display_asset(asset)} {direction.upper()}).\nIt is excluded from P/L. Reason: {str(exc)[:180]}")
         send_session_report_if_ready()
         return
-    DAILY.record(net_profit)
+    DAILY.record(net_profit, event_id=f"order:{order_id}")
     BATCH.record_result(order_id, net_profit)
     outcome = classify_profit(net_profit)
     JOURNAL.record_trade_result(order_id, outcome, net_profit)
@@ -1399,7 +1464,7 @@ def _reconcile_unknown_order(client, result_queue, reserved_key, ctx, requested_
                                  ctx["available_balance"], ctx["candle_time"], requested_at,
                                  reserved_key=reserved_key, late=True, batch_key=ctx.get("batch_key"))
         return
-    DAILY.record_assumed_loss(stake)
+    DAILY.record_assumed_loss(stake, event_id=f"unknown:{ctx.get('batch_key') or reserved_key}")
     BATCH.record_unverified(ctx.get("batch_key"))   # acceptance unknown: counted as a full loss and against the cap
     # Keep the asset reservation until the requested expiry plus grace has elapsed.
     # The broker may have accepted the order even when neither response nor history is available yet.
@@ -1616,7 +1681,7 @@ def set_auto(enabled, reason="", persist=True, resumable=False):
     clears the saved "AUTO wanted" flag, so a safety stop is never undone automatically."""
     global AUTO_MODE, AUTO_SESSION_GENERATION, AUTO_STOP_REASON, AUTO_START_REQUESTED
     enabled = bool(enabled)
-    if enabled and remote_journal_configured() and (not GITHUB_TOKEN or not GITHUB_REPOSITORY or not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR):
+    if enabled and (not JOURNAL_REMOTE_READY or JOURNAL_REMOTE_LOAD_ERROR):
         telegram_send("🛑 AUTO start refused: the saved signal journal has not been restored. No untracked orders will be placed.")
         logging.error("AUTO start refused because remote signal journal is unavailable: %s", JOURNAL_REMOTE_LOAD_ERROR or "not loaded")
         return False
@@ -2046,7 +2111,8 @@ def build_status():
         "last_scan": {"scanned": LAST_SCAN_SCANNED, "total": LAST_SCAN_TOTAL, "candidates": LAST_SCAN_CANDIDATES,
                       "timed_out": LAST_SCAN_TIMED_OUT, "error": LAST_SCAN_ERROR,
                       "seconds_ago": int(time.time() - LAST_SCAN_FINISHED) if LAST_SCAN_FINISHED else None,
-                      "top_rejections": dict(list(LAST_REJECTIONS.items())[:5])},
+                      "top_rejections": dict(list(LAST_REJECTIONS.items())[:5]),
+                      "decisions": list(LAST_SCAN_DECISIONS)},
         "orders": {"attempts": ORDER_ATTEMPTS, "accepted": ORDER_ACCEPTED, "rejected": ORDER_REJECTED,
                    "unknown": ORDER_UNKNOWN, "session_accepted": BATCH.summary()["accepted"],
                    "open": TRADE_EXPOSURE.count(time.time())},
@@ -2064,7 +2130,7 @@ def publish_status():
         return
     def worker():
         try:
-            STATUS_STORE.save(build_status())
+            _save_versioned(STATUS_STORE, build_status())
         except Exception as exc:
             logging.warning("Could not publish status: %s", exc)
     threading.Thread(target=worker, daemon=True, name="status-publisher").start()
@@ -2095,34 +2161,67 @@ def publish_journal():
     threading.Thread(target=worker, daemon=True, name="journal-publisher").start()
 
 
+def _required_journal_days():
+    """Include the dates of every trade in the active batch, even if a batch spans several days."""
+    days = {
+        time.strftime("%Y-%m-%d", time.gmtime(time.time())),
+        time.strftime("%Y-%m-%d", time.gmtime(time.time() - 86400)),
+    }
+    for trade in BATCH.current.get("trades", []):
+        raw = trade.get("reserved_at")
+        if raw:
+            try:
+                stamp = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+                days.add(stamp.astimezone(timezone.utc).strftime("%Y-%m-%d"))
+            except (TypeError, ValueError, OverflowError):
+                pass
+        journal_id = str(trade.get("journal_id") or "")
+        prefix = journal_id.split("-", 1)[0]
+        try:
+            days.add(time.strftime("%Y-%m-%d", time.gmtime(int(prefix))))
+        except (TypeError, ValueError, OverflowError, OSError):
+            pass
+    return sorted(days)
+
+
 def load_remote_journal():
-    """Synchronously restore today's and yesterday's shards before AUTO can place orders."""
+    """Restore every journal shard needed by the active batch and reconcile it before AUTO."""
     global JOURNAL_REMOTE_READY, JOURNAL_REMOTE_LOAD_ERROR
-    if not GITHUB_TOKEN and not GITHUB_REPOSITORY:
-        JOURNAL_REMOTE_READY = True  # local-only development/test mode
-        JOURNAL_REMOTE_LOAD_ERROR = ""
-        return True
-    if not GITHUB_TOKEN or not GITHUB_REPOSITORY:
+    if bool(GITHUB_TOKEN) != bool(GITHUB_REPOSITORY):
         JOURNAL_REMOTE_READY = False
         JOURNAL_REMOTE_LOAD_ERROR = "incomplete remote journal credentials"
         logging.error("Remote journal configuration is incomplete; AUTO orders will remain blocked.")
         return False
     try:
         with JOURNAL_PUBLISH_LOCK:
-            for offset in (0, 1):
-                day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - offset * 86400))
-                store = _remote_store(f"journal/{day}.json")
-                if store is None:
-                    raise RuntimeError(f"remote journal store unavailable for {day}")
-                JOURNAL.merge_remote(store.load())
+            day_stores = []
+            if GITHUB_TOKEN and GITHUB_REPOSITORY:
+                for day in _required_journal_days():
+                    store = _remote_store(f"journal/{day}.json")
+                    if store is None:
+                        raise RuntimeError(f"remote journal store unavailable for {day}")
+                    JOURNAL.merge_remote(store.load())
+                    day_stores.append((day, store))
+            reconciliation = reconcile_batch_journal(BATCH.current.get("trades", []), JOURNAL)
+            if day_stores:
+                journal_persistence.publish_shards(JOURNAL, day_stores)
+                # Re-check the merged latest remote state after publication; a concurrent
+                # writer must not introduce a conflicting mapping between restore and AUTO.
+                final_reconciliation = reconcile_batch_journal(BATCH.current.get("trades", []), JOURNAL)
+                if final_reconciliation["repaired_order_links"] or final_reconciliation["repaired_results"]:
+                    journal_persistence.publish_shards(JOURNAL, day_stores)
+            else:
+                JOURNAL.save()
         JOURNAL_REMOTE_READY = True
         JOURNAL_REMOTE_LOAD_ERROR = ""
-        logging.info("Signal journal restored from today's and yesterday's bot-state shards.")
+        logging.info("Signal journal restored and reconciled with batch state: %s", reconciliation)
         return True
     except Exception as exc:
         JOURNAL_REMOTE_READY = False
         JOURNAL_REMOTE_LOAD_ERROR = str(exc)
-        logging.error("Could not restore the saved signal journal; AUTO order placement will fail closed: %s", exc)
+        logging.error("Could not restore/reconcile the saved signal journal; AUTO order placement will fail closed: %s", exc)
         return False
 
 

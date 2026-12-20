@@ -104,6 +104,18 @@ class Env(unittest.TestCase):
 
 
 class ReviewTests(Env):
+    def test_loads_and_deduplicates_persisted_scan_decisions_across_shards(self):
+        folder = tempfile.mkdtemp()
+        one = {"id": "decision-1", "ts": 100, "strategy": "E", "asset": "EURUSD",
+               "status": "rejected", "reason": "trend conflict"}
+        two = {"id": "decision-2", "ts": 200, "strategy": "E", "asset": "GBPUSD",
+               "status": "queued_for_execution", "reason": ""}
+        for name, decisions in (("a.json", [one]), ("b.json", [one, two])):
+            with open(os.path.join(folder, name), "w") as handle:
+                json.dump({"decisions": decisions}, handle)
+        rows = sr.load_journal_decisions([os.path.join(folder, "*.json")])
+        self.assertEqual([row["id"] for row in rows], ["decision-1", "decision-2"])
+
     def test_reviews_the_strategy_that_actually_traded(self):
         self.put_batch(batch_record(1, "M"))
         out = self.run_review(journal(8, 1, "M") + journal(8, 2, "B"))
@@ -121,6 +133,7 @@ class ReviewTests(Env):
         self.assertEqual(rec["reviews"][0]["executed"]["net"], -20.0)
         self.assertEqual(rec["reviews"][0]["executed"]["wins"], 0)
         self.assertEqual(rec["reviews"][0]["broker_evidence"]["journal_missing"], 20)
+        self.assertEqual(rec["reviews"][0]["loss_concentrations"], [])  # unlinked trades are reporting-only, not learning input
         self.assertIn("shadow candle outcomes", rec["reviews"][0]["candidate_test_basis"])
 
     def test_every_closed_batch_is_reviewed_once_and_open_batches_are_not(self):

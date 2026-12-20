@@ -6,6 +6,14 @@ on:
     branches: [main]
     paths:
       - "scanner.py"
+      - "batch_journal_reconciliation.py"
+      - "test_batch_journal_reconciliation.py"
+      - "supervisor.py"
+      - "risk_limits.py"
+      - "test_risk_limits.py"
+      - "test_supervisor.py"
+      - "scanner_health.py"
+      - "test_scanner_health.py"
       - "batch_manager.py"
       - "strategy_overlay.py"
       - "test_batch_manager.py"
@@ -16,6 +24,7 @@ on:
       - "journal_persistence.py"
       - "remote_state.py"
       - "test_journal_persistence.py"
+      - "test_execution_flow.py"
       - "test_remote_state.py"
       - "backtest.py"
       - "fetch_history.py"
@@ -54,6 +63,8 @@ on:
     branches: [main]
     paths:
       - "scanner.py"
+      - "batch_journal_reconciliation.py"
+      - "test_batch_journal_reconciliation.py"
       - "batch_manager.py"
       - "strategy_overlay.py"
       - "test_batch_manager.py"
@@ -121,8 +132,8 @@ jobs:
 
       - name: Check scanner
         run: |
-          python -m py_compile scanner.py ema_trade_history.py scanner_health.py batch_manager.py strategy_overlay.py zscore_strategy.py google_drive_upload.py session_reporting.py asset_execution.py breakout_retest_filter.py trend_filter.py execution_guard.py broker_results.py order_expiry.py momentum_strategy.py ema_strategy.py fusion_strategy.py order_tracking.py runtime_safety.py supervisor.py account_mode.py risk_limits.py remote_state.py market_conditions.py expiry_policy.py trade_stats.py signal_journal.py journal_persistence.py backtest.py fetch_history.py
-          python -m unittest test_asset_execution test_breakout_retest_filter test_trend_filter test_execution_guard test_broker_results test_ema_trade_history test_zscore_strategy test_google_drive_upload test_order_expiry test_order_tracking test_runtime_safety test_account_mode test_execution_flow test_scan_candle_counts test_safety_stops test_remote_state test_journal_persistence test_adaptive_expiry test_signal_journal test_momentum_strategy test_ema_strategy test_fusion_strategy test_session_reporting test_batch_manager test_strategy_review test_scanner_health test_strategy_e_system -v
+          python -m py_compile scanner.py batch_journal_reconciliation.py ema_trade_history.py scanner_health.py batch_manager.py strategy_overlay.py zscore_strategy.py google_drive_upload.py session_reporting.py asset_execution.py breakout_retest_filter.py trend_filter.py execution_guard.py broker_results.py order_expiry.py momentum_strategy.py ema_strategy.py fusion_strategy.py order_tracking.py runtime_safety.py supervisor.py account_mode.py risk_limits.py remote_state.py market_conditions.py expiry_policy.py trade_stats.py signal_journal.py journal_persistence.py backtest.py fetch_history.py
+          python -m unittest test_asset_execution test_breakout_retest_filter test_trend_filter test_execution_guard test_broker_results test_ema_trade_history test_zscore_strategy test_google_drive_upload test_order_expiry test_order_tracking test_runtime_safety test_account_mode test_execution_flow test_scan_candle_counts test_safety_stops test_remote_state test_journal_persistence test_adaptive_expiry test_signal_journal test_momentum_strategy test_ema_strategy test_fusion_strategy test_session_reporting test_batch_manager test_strategy_review test_scanner_health test_supervisor test_risk_limits test_batch_journal_reconciliation test_strategy_e_system -v
 
       - name: Cancel older scanner workflow instances
         if: github.event_name != 'pull_request'
@@ -204,6 +215,9 @@ jobs:
       - name: Run Breakout & Retest scanner
         if: github.event_name != 'pull_request'
         env:
+          # First integrated release run is a no-order PRACTICE health check.
+          # Remove this override only after a fresh broker-verified heartbeat and journal reconciliation.
+          ORDER_EXECUTION: off
           IQ_EMAIL: ${{ secrets.IQ_EMAIL }}
           IQ_PASSWORD: ${{ secrets.IQ_PASSWORD }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
@@ -212,7 +226,7 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
         run: |
-          python scanner.py
+          python supervisor.py
 
       - name: Upload EMA audit CSVs to private Google Drive
         if: always() && github.event_name != 'pull_request'

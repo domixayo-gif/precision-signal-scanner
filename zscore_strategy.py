@@ -1,4 +1,8 @@
-"""Strategy E — Tournament Z-Score Reversion (SIGNAL-ONLY: it never places ordinary demo or real orders).
+"""Experimental Z-Score Reversion candidate (SIGNAL-ONLY; not wired into scanner.py).
+
+This is not the active live Strategy E. The scanner's Strategy E is the EMA Precision Pullback.
+This archived research candidate has weak, execution-sensitive evidence and must not be promoted
+or used for ordinary demo/real orders without a separate validated PR.
 
 Rule (CALL/PUT against an extreme): on the latest CLOSED 1-minute candle, compute
     z = (close - mean(last 15 closes)) / sample_std(last 15 closes)
