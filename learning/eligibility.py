@@ -161,7 +161,7 @@ def evaluate_strategy(trades, payout=0.83, criteria=None, duplicate_orders=0, ma
             status = "research_only"
             reasons = ["no settled broker-confirmed trades"]
     return {"status": status, "reasons": reasons, "summary": total,
-            "data_quality": {"linked": linked, "total": len(all_rows), "link_coverage": linked / len(all_rows) if all_rows else 0.0,
+            "data_quality": {"linked": linked, "total": len(all_rows), "unlinked_quarantined": unlinked_count, "link_coverage": linked / len(all_rows) if all_rows else 0.0,
                              "journal_result_mismatches": journal_mismatches, "missing_realised_net": missing_profit,
                              "duplicate_orders": duplicate_orders},
             "stability": {"assets": assets, "sessions_utc": sessions, "regimes": regimes,
