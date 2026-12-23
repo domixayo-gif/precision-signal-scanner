@@ -16,6 +16,14 @@ import scanner
 REAL_PERSIST = scanner.persist_auto_mode
 
 
+class _FakeOverlayStore:
+    def __init__(self, data): self.data = data
+    def load(self): return self.data
+
+
+_PROMOTED_OVERLAY = {"strategy": "M", "status": "promoted", "version": "ov-1", "filters": {"blocked_hours_utc": [3]}}
+
+
 class SafetyStopTests(unittest.TestCase):
     def setUp(self):
         for p in (mock.patch.object(scanner, "telegram_send", lambda *a, **k: True),
@@ -104,9 +112,16 @@ class SafetyStopTests(unittest.TestCase):
         with mock.patch.object(scanner, "AUTO_TRADING_ALLOWED", True), mock.patch.object(scanner, "ACTIVE_STRATEGY", "M"), \
              mock.patch.object(scanner, "telegram_send", lambda m, *a, **k: sent.append(m) or True), \
              mock.patch.object(scanner, "_dispatch_learning", lambda n: batch.set_learning("dispatched", "test")), \
-             mock.patch.object(scanner, "load_overlay", lambda: None):
+             mock.patch.object(scanner, "load_overlay", lambda: None), \
+             mock.patch.object(scanner, "_remote_store", lambda path: _FakeOverlayStore(_PROMOTED_OVERLAY)), \
+             mock.patch.object(scanner, "OVERLAY", None):
             scanner.batch_housekeeping()            # triggers the stop, closes, archives, reports
+            scanner.batch_housekeeping()
+            self.assertEqual(batch.number(), 1)     # learning review not finished: the next batch must wait
+            batch.set_learning("reviewed", "no_change")
             scanner.batch_housekeeping()            # next batch starts because AUTO is still wanted
+            # regression: the promoted filter must land in the scanner's module-level state, not a local variable
+            self.assertEqual((scanner.OVERLAY or {}).get("version"), "ov-1")
         self.assertTrue(any("BATCH 1 COMPLETE" in m for m in sent))
         self.assertTrue(any("Learning analysis: dispatched" in m for m in sent))
         self.assertEqual(batch.number(), 2)

@@ -1118,6 +1118,7 @@ def refresh_learning_status(min_interval=120):
 
 def batch_housekeeping():
     """Called from the main loop: settle stale orders, close finished batches, report, start the next batch."""
+    global OVERLAY      # the freshly promoted filter must reach the scanner's module-level state
     try:
         BATCH.expire_stale()
         _handle_cap_and_target()
@@ -1830,7 +1831,7 @@ def status_message():
 
 
 def process_telegram_update(update):
-    global MANUAL_SCAN_REQUESTED, MARKET_MODE
+    global MANUAL_SCAN_REQUESTED, MARKET_MODE, OVERLAY
     message = update.get("message") or update.get("callback_query", {}).get("message")
     if not message:
         return
