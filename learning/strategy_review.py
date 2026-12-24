@@ -42,6 +42,7 @@ MIN_REMOVED = 20               # blocked signals needed (out of sample) to judge
 FORWARD_MIN_TRADES = 50
 FORWARD_MIN_DAYS = 2
 RETEST_GROWTH = 1.3
+REVIEW_SCHEMA_VERSION = 2  # nested SignalJournal shadow-result schema; forces stale batch reviews to be re-run
 SETTLED_WIN, SETTLED_LOSS, SETTLED_DRAW = "won", "lost", "draw"
 LIMITATIONS = ("Journal signals are capped per hour and are not limited by the 3-open/1-per-asset exposure rule.",
                "Outcomes use the broker expiry-timestamp rule on closed candles; OTC prices are broker-synthetic.",
@@ -309,7 +310,7 @@ def overlay_state(ledger, strategy):
 
 
 def _hid(strategy, base_filters, param, value):
-    return hashlib.sha256(json.dumps([strategy, base_filters, param, value], sort_keys=True).encode()).hexdigest()[:12]
+    return hashlib.sha256(json.dumps([REVIEW_SCHEMA_VERSION, strategy, base_filters, param, value], sort_keys=True).encode()).hexdigest()[:12]
 
 
 def write_overlay(state_dir, strategy, state, ledger):
@@ -581,13 +582,21 @@ def review_pending_batches(state_dir, batches_dir, journal_patterns, repo_dir=".
     for batch in batches:
         number = int(batch.get("batch", 0))
         path = os.path.join(reviews, f"batch-{number:04d}.json")
-        if batch.get("status") != "closed" or not batch.get("stop_reason") or os.path.exists(path):   # unfinished, or already reviewed
+        if batch.get("status") != "closed" or not batch.get("stop_reason"):
             continue
+        if os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    previous_review = json.load(handle)
+                if int(previous_review.get("review_schema_version", 0)) >= REVIEW_SCHEMA_VERSION:
+                    continue
+            except (OSError, ValueError, TypeError):
+                pass  # malformed/stale review: rebuild it from the archived batch and journal
         per_strategy = defaultdict(int)
         for t in batch.get("trades", []):
             if t.get("state") in (SETTLED_WIN, SETTLED_LOSS, SETTLED_DRAW):
                 per_strategy[str(t.get("strategy", "")).upper()] += 1
-        record = {"batch": number, "stop_reason": batch.get("stop_reason"), "net": batch.get("net"), "reviews": [], "safety": [], "created_ts": now}
+        record = {"batch": number, "review_schema_version": REVIEW_SCHEMA_VERSION, "stop_reason": batch.get("stop_reason"), "net": batch.get("net"), "reviews": [], "safety": [], "created_ts": now}
         for strategy, n in sorted(per_strategy.items()):
             if strategy in SIGNAL_ONLY or not strategy:
                 record["safety"].append(f"{strategy or '?'} appears in the batch trades but is signal-only: refused; this is a bug to investigate")
@@ -602,7 +611,7 @@ def review_pending_batches(state_dir, batches_dir, journal_patterns, repo_dir=".
                              "candidate_validated_awaiting_forward_test" if "candidate_validated_awaiting_forward_test" in verdicts else
                              "insufficient_data" if "insufficient_data" in verdicts else "no_change")
         record["invariants"] = INVARIANTS
-        ledger.append("batch_review", {"batch": number, "verdict": record["verdict"],
+        ledger.append("batch_review", {"batch": number, "review_schema_version": REVIEW_SCHEMA_VERSION, "verdict": record["verdict"],
                                        "strategies": [r["strategy"] for r in record["reviews"]]})
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(record, handle, indent=1, sort_keys=True, default=str)
