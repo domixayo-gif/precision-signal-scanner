@@ -106,7 +106,13 @@ class SafetyStopTests(unittest.TestCase):
              mock.patch.object(scanner, "_dispatch_learning", lambda n: batch.set_learning("dispatched", "test")), \
              mock.patch.object(scanner, "load_overlay", lambda: None):
             scanner.batch_housekeeping()            # triggers the stop, closes, archives, reports
-            scanner.batch_housekeeping()            # next batch starts because AUTO is still wanted
+            scanner.batch_housekeeping()            # still batch 1: the next batch waits for its learning review
+            self.assertEqual(batch.number(), 1)
+            batch.set_learning("reviewed", "no_change")        # the learning workflow finished
+            with mock.patch.object(scanner, "_remote_store", lambda path: types.SimpleNamespace(load=lambda: {"strategy": "M", "status": "promoted", "version": "O-new", "filters": {"blocked_hours_utc": [3]}})):
+                scanner.batch_housekeeping()        # next batch starts because AUTO is still wanted
+            self.assertEqual((scanner.OVERLAY or {}).get("version"), "O-new")      # the learned filter is really in use
+            scanner.OVERLAY = None
         self.assertTrue(any("BATCH 1 COMPLETE" in m for m in sent))
         self.assertTrue(any("Learning analysis: dispatched" in m for m in sent))
         self.assertEqual(batch.number(), 2)
