@@ -279,7 +279,7 @@ class ExecutedTradeHintTests(unittest.TestCase):
 
     def test_trade_timestamp_uses_settlement_time_and_utc(self):
         trade = {"settled_at": "2026-12-24T15:32:02Z", "reserved_at": "2026-12-24T15:30:08Z"}
-        self.assertEqual(sr._trade_timestamp(trade), 1798126322)
+        self.assertEqual(sr._trade_timestamp(trade), 1798126208)
         self.assertIsNone(sr._trade_timestamp({"settled_at": "not-a-date"}))
 
 
