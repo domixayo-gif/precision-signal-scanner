@@ -18,7 +18,7 @@ def render(r, ledger):
         return "\n".join(L + [f"**CYCLE ABORTED:** {r['aborted']}"])
     ok, prob = ledger.verify()
     L += [f"- Ledger: {'intact' if ok else 'BROKEN: ' + prob} (head `{r['ledger_head'][:16]}`)",
-          f"- Safety invariants held: $1 fixed stake, $10 daily loss limit, $10 profit stop, 50-trade cap, no martingale, no real money.",
+          f"- Safety invariants held: fixed ${r['invariants']['stake']:.2f} stake, -${r['invariants']['batch_loss_limit']:.2f} batch stop, +${r['invariants']['batch_profit_target']:.2f} batch target, {r['invariants']['batch_max_trades']}-trade cap, PRACTICE only, no martingale.",
           f"- Memory: {r['counts']['signals']} signals, {r['counts']['outcomes']} outcomes, {r['counts']['live_trades']} live trades "
           f"({r['new_live_signals']} new live signals this cycle, {r['restored_signals']} restored from the mirror)",
           f"- Baseline: `{r['baseline_id']}` ({r['baseline_status']})", ""]
@@ -27,7 +27,7 @@ def render(r, ledger):
     else:
         L += ["## What changed", "", "Nothing. No candidate has yet passed both the out-of-sample gates and the forward test.", ""]
     if "baseline_all" in r:
-        L += ["## Baseline performance", "", f"- All history: {_sum_line(r['baseline_all']['summary'])}",
+        L += ["## Z-family research baseline (NOT live EMA Strategy E)", "", "These historical-candle experiments use a separate Z-score mean-reversion model. They do not measure or modify the live EMA pullback strategy.", "", f"- All history: {_sum_line(r['baseline_all']['summary'])}",
               f"- Out-of-sample: {_sum_line(r['baseline_oos']['summary'])}",
               f"- Status: **{r['baseline_oos']['status']}** ({'; '.join(r['baseline_oos']['reasons'])})",
               f"- Luck check: {r['baseline_all']['luck']['verdict']} (p={r['baseline_all']['luck']['p_value_vs_breakeven']}, "
@@ -43,7 +43,7 @@ def render(r, ledger):
     else:
         L += ["## Data", "", "No candle history found yet. Run `python fetch_history.py` (read-only) so research can start.", ""]
     if "live_E" in r:
-        L += ["## Live signal record (Strategy E, 5-minute shadow outcomes)", "", f"- {_sum_line(r['live_E']['summary'])}",
+        L += ["## Live signal record (Strategy E, 2-minute shadow outcomes)", "", f"- {_sum_line(r['live_E']['summary'])}",
               f"- Status {r['live_E']['status']}; deterioration {r['live_E_deterioration']['status']}", ""]
     a = r.get("analysis") or {}
     if a.get("losing_buckets") or a.get("threshold_leads"):
