@@ -82,6 +82,20 @@ class ReviewTests(Env):
         self.assertEqual([r["strategy"] for r in rec["reviews"]], ["E"])
         self.assertEqual(rec["safety"], [])
 
+    def test_stale_pre_schema_reviews_are_rebuilt_from_nested_journal_data(self):
+        self.put_batch(batch_record(1, "E"))
+        os.makedirs(os.path.join(self.state, "batch_reviews"))
+        with open(os.path.join(self.state, "batch_reviews", "batch-0001.json"), "w") as handle:
+            json.dump({"batch": 1, "verdict": "no_change"}, handle)
+        rows = journal(8, 21, "E")
+        for row in rows:
+            row["shadow"] = {k: {"target_ts": row["ts"] + int(k) * 60, "result": value}
+                             for k, value in row["shadow"].items()}
+        out = self.run_review(rows)
+        self.assertEqual(out["reviewed"], [{"batch": 1, "verdict": self.review_file(1)["verdict"]}])
+        self.assertEqual(self.review_file(1)["review_schema_version"], sr.REVIEW_SCHEMA_VERSION)
+        self.assertGreater(self.review_file(1)["reviews"][0].get("signals_available", 0), 0)
+
     def test_every_closed_batch_is_reviewed_once_and_open_batches_are_not(self):
         self.put_batch(batch_record(1, "M", stop="profit_target"))
         self.put_batch(batch_record(2, "M"))
