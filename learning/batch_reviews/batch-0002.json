@@ -1,6 +1,6 @@
 {
  "batch": 2,
- "created_ts": 1798139599.5718539,
+ "created_ts": 1798152443.1768417,
  "invariants": {
   "batch_loss_limit": 20.0,
   "batch_max_trades": 100,
@@ -11,6 +11,7 @@
   "stake": 1.0
  },
  "net": -14.01,
+ "review_schema_version": 2,
  "reviews": [
   {
    "batch": 2,
@@ -22,23 +23,23 @@
    },
    "executed": {
     "breakeven": 0.5464,
-    "draws": 0,
-    "expectancy": -0.1043,
-    "losses": 97,
-    "max_drawdown": 25.43,
-    "n": 190,
-    "net": -19.81,
-    "profit_factor": 0.796,
-    "wilson_high": 0.5601,
-    "wilson_low": 0.4193,
-    "win_rate": 0.4895,
-    "wins": 93
+    "draws": 1,
+    "expectancy": -0.1459,
+    "losses": 135,
+    "max_drawdown": 41.02,
+    "n": 254,
+    "net": -37.06,
+    "profit_factor": 0.725,
+    "wilson_high": 0.5279,
+    "wilson_low": 0.4059,
+    "win_rate": 0.4664,
+    "wins": 118
    },
    "expiry_minutes": 2,
    "hypotheses": [
     {
      "hinted_by_batch": false,
-     "id": "26789a3756ad",
+     "id": "0967b6069c1c",
      "n_train": 40,
      "note": "already tested on essentially the same data",
      "param": "blocked_hours_utc",
@@ -49,7 +50,7 @@
     },
     {
      "hinted_by_batch": false,
-     "id": "e670e67ff609",
+     "id": "a55e6fad0ccc",
      "n_train": 24,
      "note": "already tested on essentially the same data",
      "param": "blocked_hours_utc",
@@ -67,12 +68,39 @@
    "loss_concentrations": [
     {
      "dimension": "direction",
-     "losses": 52,
-     "n": 93,
-     "net_stakes": -17.97,
+     "losses": 73,
+     "n": 130,
+     "net_stakes": -25.69,
      "statistically_clear": true,
      "value": "put",
-     "wins": 41
+     "wins": 57
+    },
+    {
+     "dimension": "hour",
+     "losses": 24,
+     "n": 36,
+     "net_stakes": -14.04,
+     "statistically_clear": true,
+     "value": 22,
+     "wins": 12
+    },
+    {
+     "dimension": "regime",
+     "losses": 56,
+     "n": 107,
+     "net_stakes": -13.67,
+     "statistically_clear": false,
+     "value": "slow|choppy",
+     "wins": 51
+    },
+    {
+     "dimension": "direction",
+     "losses": 62,
+     "n": 124,
+     "net_stakes": -11.37,
+     "statistically_clear": false,
+     "value": "call",
+     "wins": 61
     },
     {
      "dimension": "hour",
@@ -85,12 +113,12 @@
     },
     {
      "dimension": "regime",
-     "losses": 34,
-     "n": 65,
-     "net_stakes": -8.27,
+     "losses": 39,
+     "n": 77,
+     "net_stakes": -8.29,
      "statistically_clear": false,
      "value": "slow|mixed",
-     "wins": 31
+     "wins": 37
     },
     {
      "dimension": "hour",
@@ -103,43 +131,16 @@
     },
     {
      "dimension": "regime",
-     "losses": 14,
-     "n": 24,
-     "net_stakes": -5.7,
+     "losses": 20,
+     "n": 35,
+     "net_stakes": -7.55,
      "statistically_clear": false,
      "value": "normal|choppy",
-     "wins": 10
-    },
-    {
-     "dimension": "regime",
-     "losses": 37,
-     "n": 76,
-     "net_stakes": -4.63,
-     "statistically_clear": false,
-     "value": "slow|choppy",
-     "wins": 39
-    },
-    {
-     "dimension": "asset",
-     "losses": 6,
-     "n": 9,
-     "net_stakes": -3.51,
-     "statistically_clear": false,
-     "value": "USDJPY",
-     "wins": 3
-    },
-    {
-     "dimension": "asset",
-     "losses": 3,
-     "n": 3,
-     "net_stakes": -3.0,
-     "statistically_clear": false,
-     "value": "AUDCAD",
-     "wins": 0
+     "wins": 15
     }
    ],
    "note": "no proposed change passed the strict out-of-sample gates; the strategy is unchanged",
-   "signals_available": 501,
+   "signals_available": 563,
    "strategy": "E",
    "verdict": "no_change"
   }

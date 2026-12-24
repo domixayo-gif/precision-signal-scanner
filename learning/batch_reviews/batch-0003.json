@@ -1,0 +1,151 @@
+{
+ "batch": 3,
+ "created_ts": 1798152443.1768417,
+ "invariants": {
+  "batch_loss_limit": 20.0,
+  "batch_max_trades": 100,
+  "batch_profit_target": 30.0,
+  "martingale": false,
+  "practice_only": true,
+  "real_money": false,
+  "stake": 1.0
+ },
+ "net": -19.55,
+ "review_schema_version": 2,
+ "reviews": [
+  {
+   "batch": 3,
+   "batch_trades": {
+    "actual_profit": -17.55,
+    "losses": 38,
+    "n": 64,
+    "wins": 25
+   },
+   "executed": {
+    "breakeven": 0.5464,
+    "draws": 1,
+    "expectancy": -0.1459,
+    "losses": 135,
+    "max_drawdown": 41.02,
+    "n": 254,
+    "net": -37.06,
+    "profit_factor": 0.725,
+    "wilson_high": 0.5279,
+    "wilson_low": 0.4059,
+    "win_rate": 0.4664,
+    "wins": 118
+   },
+   "expiry_minutes": 2,
+   "hypotheses": [
+    {
+     "hinted_by_batch": false,
+     "id": "0967b6069c1c",
+     "n_train": 40,
+     "note": "already tested on essentially the same data",
+     "param": "blocked_hours_utc",
+     "rationale": "training signals with blocked_hours_utc=12 won too rarely to break even (n=40, expectancy -0.422 per $1)",
+     "train_expectancy": -0.4217,
+     "value": 12,
+     "verdict": "SKIPPED"
+    },
+    {
+     "hinted_by_batch": false,
+     "id": "a55e6fad0ccc",
+     "n_train": 24,
+     "note": "already tested on essentially the same data",
+     "param": "blocked_hours_utc",
+     "rationale": "training signals with blocked_hours_utc=13 won too rarely to break even (n=24, expectancy -0.390 per $1)",
+     "train_expectancy": -0.39,
+     "value": 13,
+     "verdict": "SKIPPED"
+    }
+   ],
+   "limitations": [
+    "Journal signals are capped per hour and are not limited by the 3-open/1-per-asset exposure rule.",
+    "Outcomes use the broker expiry-timestamp rule on closed candles; OTC prices are broker-synthetic.",
+    "Forward evidence is later PRACTICE scanner signals with measured outcomes, not extra orders."
+   ],
+   "loss_concentrations": [
+    {
+     "dimension": "direction",
+     "losses": 73,
+     "n": 130,
+     "net_stakes": -25.69,
+     "statistically_clear": true,
+     "value": "put",
+     "wins": 57
+    },
+    {
+     "dimension": "hour",
+     "losses": 24,
+     "n": 36,
+     "net_stakes": -14.04,
+     "statistically_clear": true,
+     "value": 22,
+     "wins": 12
+    },
+    {
+     "dimension": "regime",
+     "losses": 56,
+     "n": 107,
+     "net_stakes": -13.67,
+     "statistically_clear": false,
+     "value": "slow|choppy",
+     "wins": 51
+    },
+    {
+     "dimension": "direction",
+     "losses": 62,
+     "n": 124,
+     "net_stakes": -11.37,
+     "statistically_clear": false,
+     "value": "call",
+     "wins": 61
+    },
+    {
+     "dimension": "hour",
+     "losses": 18,
+     "n": 28,
+     "net_stakes": -9.7,
+     "statistically_clear": true,
+     "value": 15,
+     "wins": 10
+    },
+    {
+     "dimension": "regime",
+     "losses": 39,
+     "n": 77,
+     "net_stakes": -8.29,
+     "statistically_clear": false,
+     "value": "slow|mixed",
+     "wins": 37
+    },
+    {
+     "dimension": "hour",
+     "losses": 18,
+     "n": 30,
+     "net_stakes": -8.04,
+     "statistically_clear": false,
+     "value": 18,
+     "wins": 12
+    },
+    {
+     "dimension": "regime",
+     "losses": 20,
+     "n": 35,
+     "net_stakes": -7.55,
+     "statistically_clear": false,
+     "value": "normal|choppy",
+     "wins": 15
+    }
+   ],
+   "note": "no proposed change passed the strict out-of-sample gates; the strategy is unchanged",
+   "signals_available": 563,
+   "strategy": "E",
+   "verdict": "no_change"
+  }
+ ],
+ "safety": [],
+ "stop_reason": "loss_limit",
+ "verdict": "no_change"
+}
