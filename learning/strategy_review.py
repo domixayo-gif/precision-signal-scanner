@@ -1,4 +1,4 @@
-"""Loss review for the strategy that is ACTUALLY trading (B, M or F), triggered by a batch that hit its loss limit.
+"""Loss review for the strategy that is ACTUALLY trading (B, M, E or F), triggered by a closed batch.
 
 Pipeline (every step is recorded in the hash-chained ledger):
   1. read the closed batch (batches/batch-NNNN.json written by the scanner) and decide WHICH strategy traded;
@@ -82,7 +82,12 @@ def observations(rows, strategy, expiry):
     for r in rows:
         if str(r.get("strategy", "")).upper() != strategy:
             continue
-        res = (r.get("shadow") or {}).get(str(expiry))
+        shadow = r.get("shadow") or {}
+        res = shadow.get(str(expiry), shadow.get(expiry))
+        # Current SignalJournal schema stores {target_ts, result}; older journals stored
+        # the outcome string directly. Accept both so the reviewer learns from real data.
+        if isinstance(res, dict):
+            res = res.get("result")
         if res not in ("win", "loss", "draw") or r.get("direction") not in ("call", "put"):
             continue
         ts = int(r.get("ts", 0))
