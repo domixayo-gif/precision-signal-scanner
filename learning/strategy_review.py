@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import time
+from datetime import datetime, timezone
 from collections import defaultdict
 
 import strategy_overlay
@@ -98,6 +99,22 @@ def observations(rows, strategy, expiry):
     return sorted(out, key=lambda o: (o["ts"], o["id"]))
 
 
+def _trade_timestamp(trade):
+    """UTC epoch for an executed trade; missing timestamps are excluded from training hints."""
+    raw = trade.get("settled_at") or trade.get("reserved_at")
+    if isinstance(raw, (int, float)):
+        return int(raw)
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return int(parsed.timestamp())
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def executed_trades(batches, strategy):
     out = []
     for b in batches:
@@ -105,6 +122,7 @@ def executed_trades(batches, strategy):
             if str(t.get("strategy", "")).upper() == strategy and t.get("state") in (SETTLED_WIN, SETTLED_LOSS, SETTLED_DRAW):
                 out.append({"batch": b.get("batch"), "asset": t.get("asset", ""), "direction": t.get("direction", ""),
                             "regime": t.get("regime", ""), "hour": t.get("hour"), "expiry": t.get("expiry"),
+                            "ts": _trade_timestamp(t),
                             "result": {"won": "win", "lost": "loss", "draw": "draw"}[t["state"]], "profit": t.get("profit")})
     return out
 
@@ -167,9 +185,13 @@ def loss_concentrations(trades, payout):
 
 
 def generate_hypotheses(train, base_filters, payout, hint_trades=None):
-    """One-element 'block X' hypotheses from the TRAINING signals only (the executed losses only break ties)."""
+    """Create one-variable candidates from training signals and executed TRAINING-trade loss hints.
+
+    Executed-trade hints can suggest what to test, but never promote a rule: every candidate must
+    still pass the untouched chronological OOS test and later forward test.
+    """
     be = breakeven_win_rate(payout)
-    hinted = {(h["dimension"], str(h["value"])) for h in (hint_trades or [])}
+    hinted = {(h["dimension"], str(h["value"])) for h in (hint_trades or []) if h.get("statistically_clear")}
     cands = []
     for dim, param, current in (("hour", "blocked_hours_utc", base_filters.get("blocked_hours_utc", [])),
                                 ("asset", "blocked_assets", base_filters.get("blocked_assets", [])),
@@ -181,19 +203,57 @@ def generate_hypotheses(train, base_filters, payout, hint_trades=None):
             if s["n"] >= MIN_GROUP and s["wilson_high"] < be:
                 cands.append({"param": param, "value": value, "n_train": s["n"], "train_expectancy": s["expectancy"],
                               "hinted_by_batch": (dim, str(value)) in hinted})
+
+    # Use statistically clear losses from executed trades in the TRAINING time window to seed
+    # hypotheses that sparse/capped journal sampling might otherwise fail to propose.
+    # The held-out journal period remains untouched and decides whether each candidate survives.
+    existing = {(c["param"], str(c["value"])) for c in cands}
+    for hint in hint_trades or []:
+        if not hint.get("statistically_clear"):
+            continue
+        dim, value = hint.get("dimension"), hint.get("value")
+        param = {"hour": "blocked_hours_utc", "asset": "blocked_assets", "regime": "blocked_regimes"}.get(dim)
+        candidate_value = value
+        if dim == "direction":
+            if base_filters.get("direction", "both") != "both" or value not in ("call", "put"):
+                continue
+            param, candidate_value = "direction", ("put" if value == "call" else "call")
+        if not param or (param != "direction" and candidate_value in base_filters.get(param, [])):
+            continue
+        key = (param, str(candidate_value))
+        if key in existing:
+            continue
+        n = int(hint.get("n", 0))
+        net = float(hint.get("net_stakes", 0.0))
+        cands.append({"param": param, "value": candidate_value, "n_train": n,
+                      "train_expectancy": net / n if n else None, "hinted_by_batch": True,
+                      "source": "executed_training_trades", "blocked_value": value})
+        existing.add(key)
+
     if base_filters.get("direction", "both") == "both":
         by_dir = {d: summarize(r, payout) for d, r in _group(train, "direction").items()}
         for bad, good in (("call", "put"), ("put", "call")):
             if bad in by_dir and good in by_dir and by_dir[bad]["n"] >= MIN_GROUP * 2 and by_dir[bad]["wilson_high"] < be:
-                cands.append({"param": "direction", "value": good, "n_train": by_dir[bad]["n"],
-                              "train_expectancy": by_dir[bad]["expectancy"], "hinted_by_batch": False})
+                key = ("direction", str(good))
+                if key not in existing:
+                    cands.append({"param": "direction", "value": good, "n_train": by_dir[bad]["n"],
+                                  "train_expectancy": by_dir[bad]["expectancy"], "hinted_by_batch": False})
+                    existing.add(key)
     cands.sort(key=lambda c: (not c["hinted_by_batch"], c["train_expectancy"] if c["train_expectancy"] is not None else 0))
     out = []
     for c in cands[:MAX_HYPOTHESES]:
-        c["rationale"] = (f"training signals with {c['param']}={c['value']} won too rarely to break even "
-                          f"(n={c['n_train']}, expectancy {c['train_expectancy']:+.3f} per $1)"
-                          if c["param"] != "direction" else
-                          f"training {'PUT' if c['value'] == 'call' else 'CALL'} signals lost clearly (n={c['n_train']}); trade only {c['value'].upper()}")
+        if c.get("source") == "executed_training_trades":
+            if c["param"] == "direction":
+                c["rationale"] = (f"executed training trades showed {c['blocked_value']} losing clearly "
+                                  f"(n={c['n_train']}); test allowing only {c['value'].upper()}")
+            else:
+                c["rationale"] = (f"executed training trades with {c['param']}={c['value']} lost clearly "
+                                  f"(n={c['n_train']}, expectancy {c['train_expectancy']:+.3f} per $1)")
+        else:
+            c["rationale"] = (f"training signals with {c['param']}={c['value']} won too rarely to break even "
+                              f"(n={c['n_train']}, expectancy {c['train_expectancy']:+.3f} per $1)"
+                              if c["param"] != "direction" else
+                              f"training {'PUT' if c['value'] == 'call' else 'CALL'} signals lost clearly (n={c['n_train']}); trade only {c['value'].upper()}")
         out.append(c)
     return out
 
@@ -360,7 +420,11 @@ def review_strategy(ledger, state_dir, batches, rows, strategy, batch_number, cr
     window = experiments.window_id(cut, span[1])
     prior = sum(1 for r in ledger.records("overlay_event") if r["payload"].get("event") == "tested" and r["payload"].get("window") == window)
     todo = []
-    for h in generate_hypotheses(train, base_filters, criteria.payout, result["loss_concentrations"]):
+    # Executed-trade hints are restricted to the same chronological training window as the
+    # journal analysis. Never let held-out outcomes influence which hypotheses are proposed.
+    train_trades = [t for t in trades if t.get("ts") is not None and t["ts"] < cut]
+    train_loss_hints = loss_concentrations(train_trades, criteria.payout)
+    for h in generate_hypotheses(train, base_filters, criteria.payout, train_loss_hints):
         hid = _hid(strategy, base_filters, h["param"], h["value"])
         if hid in st["tested"] and span_days < st["tested"][hid] * RETEST_GROWTH:
             h["verdict"], h["note"] = "SKIPPED", "already tested on essentially the same data"
