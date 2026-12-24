@@ -1,0 +1,602 @@
+{
+ "batch": 1,
+ "created_ts": 1798125716.6531463,
+ "invariants": {
+  "batch_loss_limit": 20.0,
+  "batch_max_trades": 100,
+  "batch_profit_target": 30.0,
+  "martingale": false,
+  "practice_only": true,
+  "real_money": false,
+  "stake": 1.0
+ },
+ "net": -8.55,
+ "reviews": [
+  {
+   "batch": 1,
+   "batch_trades": {
+    "actual_profit": -5.79,
+    "losses": 44,
+    "n": 90,
+    "wins": 46
+   },
+   "executed": {
+    "breakeven": 0.5464,
+    "draws": 0,
+    "expectancy": -0.0647,
+    "losses": 44,
+    "max_drawdown": 9.78,
+    "n": 90,
+    "net": -5.82,
+    "profit_factor": 0.868,
+    "wilson_high": 0.6118,
+    "wilson_low": 0.4095,
+    "win_rate": 0.5111,
+    "wins": 46
+   },
+   "expiry_minutes": 2,
+   "hypotheses": [
+    {
+     "failed_gates": [
+      "min_oos_trades",
+      "oos_expectancy_gain",
+      "bootstrap_p",
+      "consistent_folds",
+      "blocked_group_really_loses"
+     ],
+     "gates": {
+      "blocked_group_really_loses": {
+       "blocked_n": 0,
+       "blocked_wins": 0,
+       "need_below": 0.05,
+       "need_blocked_n": 20,
+       "pass": false,
+       "value": 1.0
+      },
+      "bootstrap_p": {
+       "ci95": [
+        0.0,
+        0.0
+       ],
+       "need_below": 0.05,
+       "pass": false,
+       "value": 1.0
+      },
+      "consistent_folds": {
+       "need": 2,
+       "pass": false,
+       "value": [
+        null,
+        null,
+        0.0
+       ]
+      },
+      "drawdown_ok": {
+       "need_below": 30.0,
+       "pass": true,
+       "value": 8.89
+      },
+      "min_oos_trades": {
+       "need": 60,
+       "pass": false,
+       "value": 55
+      },
+      "oos_expectancy_gain": {
+       "need": 0.02,
+       "pass": false,
+       "value": 0.0
+      },
+      "retains_trades": {
+       "need": 0.4,
+       "pass": true,
+       "value": 1.0
+      },
+      "total_retention": {
+       "need": 0.4,
+       "pass": true,
+       "value": 0.891
+      }
+     },
+     "id": "26789a3756ad",
+     "oos_delta_expectancy": 0.0,
+     "param": "blocked_hours_utc",
+     "rationale": "training signals with blocked_hours_utc=12 won too rarely to break even (n=40, expectancy -0.422 per $1)",
+     "value": 12,
+     "verdict": "REJECTED"
+    },
+    {
+     "failed_gates": [
+      "min_oos_trades",
+      "oos_expectancy_gain",
+      "bootstrap_p",
+      "consistent_folds",
+      "blocked_group_really_loses"
+     ],
+     "gates": {
+      "blocked_group_really_loses": {
+       "blocked_n": 0,
+       "blocked_wins": 0,
+       "need_below": 0.025,
+       "need_blocked_n": 20,
+       "pass": false,
+       "value": 1.0
+      },
+      "bootstrap_p": {
+       "ci95": [
+        0.0,
+        0.0
+       ],
+       "need_below": 0.025,
+       "pass": false,
+       "value": 1.0
+      },
+      "consistent_folds": {
+       "need": 2,
+       "pass": false,
+       "value": [
+        null,
+        null,
+        0.0
+       ]
+      },
+      "drawdown_ok": {
+       "need_below": 30.0,
+       "pass": true,
+       "value": 8.89
+      },
+      "min_oos_trades": {
+       "need": 60,
+       "pass": false,
+       "value": 55
+      },
+      "oos_expectancy_gain": {
+       "need": 0.02,
+       "pass": false,
+       "value": 0.0
+      },
+      "retains_trades": {
+       "need": 0.4,
+       "pass": true,
+       "value": 1.0
+      },
+      "total_retention": {
+       "need": 0.4,
+       "pass": true,
+       "value": 0.935
+      }
+     },
+     "id": "e670e67ff609",
+     "oos_delta_expectancy": 0.0,
+     "param": "blocked_hours_utc",
+     "rationale": "training signals with blocked_hours_utc=13 won too rarely to break even (n=24, expectancy -0.390 per $1)",
+     "value": 13,
+     "verdict": "REJECTED"
+    }
+   ],
+   "limitations": [
+    "Journal signals are capped per hour and are not limited by the 3-open/1-per-asset exposure rule.",
+    "Outcomes use the broker expiry-timestamp rule on closed candles; OTC prices are broker-synthetic.",
+    "Forward evidence is later PRACTICE scanner signals with measured outcomes, not extra orders."
+   ],
+   "loss_concentrations": [
+    {
+     "dimension": "direction",
+     "losses": 25,
+     "n": 44,
+     "net_stakes": -9.23,
+     "statistically_clear": false,
+     "value": "put",
+     "wins": 19
+    },
+    {
+     "dimension": "regime",
+     "losses": 17,
+     "n": 31,
+     "net_stakes": -5.38,
+     "statistically_clear": false,
+     "value": "slow|mixed",
+     "wins": 14
+    },
+    {
+     "dimension": "hour",
+     "losses": 8,
+     "n": 13,
+     "net_stakes": -3.85,
+     "statistically_clear": false,
+     "value": 15,
+     "wins": 5
+    },
+    {
+     "dimension": "regime",
+     "losses": 6,
+     "n": 9,
+     "net_stakes": -3.51,
+     "statistically_clear": false,
+     "value": "normal|choppy",
+     "wins": 3
+    },
+    {
+     "dimension": "asset",
+     "losses": 3,
+     "n": 3,
+     "net_stakes": -3.0,
+     "statistically_clear": false,
+     "value": "AUDCAD",
+     "wins": 0
+    },
+    {
+     "dimension": "hour",
+     "losses": 6,
+     "n": 10,
+     "net_stakes": -2.68,
+     "statistically_clear": false,
+     "value": 20,
+     "wins": 4
+    },
+    {
+     "dimension": "asset",
+     "losses": 2,
+     "n": 3,
+     "net_stakes": -1.17,
+     "statistically_clear": false,
+     "value": "AUDCHF-OTC",
+     "wins": 1
+    },
+    {
+     "dimension": "asset",
+     "losses": 2,
+     "n": 3,
+     "net_stakes": -1.17,
+     "statistically_clear": false,
+     "value": "JPYTHB-OTC",
+     "wins": 1
+    }
+   ],
+   "note": "no proposed change passed the strict out-of-sample gates; the strategy is unchanged",
+   "signals_available": 367,
+   "strategy": "E",
+   "verdict": "no_change"
+  },
+  {
+   "batch": 1,
+   "batch_trades": {
+    "actual_profit": -1.76,
+    "losses": 5,
+    "n": 9,
+    "wins": 4
+   },
+   "executed": {
+    "breakeven": 0.5464,
+    "draws": 0,
+    "expectancy": -0.1867,
+    "losses": 5,
+    "max_drawdown": 5.0,
+    "n": 9,
+    "net": -1.68,
+    "profit_factor": 0.664,
+    "wilson_high": 0.7334,
+    "wilson_low": 0.1888,
+    "win_rate": 0.4444,
+    "wins": 4
+   },
+   "expiry_minutes": 1,
+   "hypotheses": [
+    {
+     "failed_gates": [
+      "blocked_group_really_loses"
+     ],
+     "gates": {
+      "blocked_group_really_loses": {
+       "blocked_n": 38,
+       "blocked_wins": 18,
+       "need_below": 0.05,
+       "need_blocked_n": 20,
+       "pass": false,
+       "value": 0.22976
+      },
+      "bootstrap_p": {
+       "ci95": [
+        0.0221,
+        0.0221
+       ],
+       "need_below": 0.05,
+       "pass": true,
+       "value": 0.0
+      },
+      "consistent_folds": {
+       "need": 2,
+       "pass": true,
+       "value": [
+        0.0111,
+        -0.0205,
+        0.0899
+       ]
+      },
+      "drawdown_ok": {
+       "need_below": 30.0,
+       "pass": true,
+       "value": 21.18
+      },
+      "min_oos_trades": {
+       "need": 60,
+       "pass": true,
+       "value": 202
+      },
+      "oos_expectancy_gain": {
+       "need": 0.02,
+       "pass": true,
+       "value": 0.0221
+      },
+      "retains_trades": {
+       "need": 0.4,
+       "pass": true,
+       "value": 0.842
+      },
+      "total_retention": {
+       "need": 0.4,
+       "pass": true,
+       "value": 0.803
+      }
+     },
+     "id": "f6cfc0a31cd9",
+     "oos_delta_expectancy": 0.0221,
+     "param": "blocked_regimes",
+     "rationale": "training signals with blocked_regimes=normal|choppy won too rarely to break even (n=132, expectancy -0.196 per $1)",
+     "value": "normal|choppy",
+     "verdict": "REJECTED"
+    },
+    {
+     "failed_gates": [
+      "oos_expectancy_gain",
+      "bootstrap_p",
+      "consistent_folds",
+      "blocked_group_really_loses"
+     ],
+     "gates": {
+      "blocked_group_really_loses": {
+       "blocked_n": 6,
+       "blocked_wins": 5,
+       "need_below": 0.025,
+       "need_blocked_n": 20,
+       "pass": false,
+       "value": 0.97337
+      },
+      "bootstrap_p": {
+       "ci95": [
+        -0.0139,
+        -0.0139
+       ],
+       "need_below": 0.025,
+       "pass": false,
+       "value": 1.0
+      },
+      "consistent_folds": {
+       "need": 2,
+       "pass": false,
+       "value": [
+        -0.0188,
+        -0.0121,
+        -0.0122
+       ]
+      },
+      "drawdown_ok": {
+       "need_below": 30.0,
+       "pass": true,
+       "value": 29.18
+      },
+      "min_oos_trades": {
+       "need": 60,
+       "pass": true,
+       "value": 234
+      },
+      "oos_expectancy_gain": {
+       "need": 0.02,
+       "pass": false,
+       "value": -0.0139
+      },
+      "retains_trades": {
+       "need": 0.4,
+       "pass": true,
+       "value": 0.975
+      },
+      "total_retention": {
+       "need": 0.4,
+       "pass": true,
+       "value": 0.968
+      }
+     },
+     "id": "95db2cc128ea",
+     "oos_delta_expectancy": -0.0139,
+     "param": "blocked_assets",
+     "rationale": "training signals with blocked_assets=USDINR-OTC won too rarely to break even (n=22, expectancy -0.501 per $1)",
+     "value": "USDINR-OTC",
+     "verdict": "REJECTED"
+    },
+    {
+     "failed_gates": [
+      "oos_expectancy_gain",
+      "bootstrap_p",
+      "consistent_folds",
+      "blocked_group_really_loses"
+     ],
+     "gates": {
+      "blocked_group_really_loses": {
+       "blocked_n": 0,
+       "blocked_wins": 0,
+       "need_below": 0.0167,
+       "need_blocked_n": 20,
+       "pass": false,
+       "value": 1.0
+      },
+      "bootstrap_p": {
+       "ci95": [
+        0.0,
+        0.0
+       ],
+       "need_below": 0.0167,
+       "pass": false,
+       "value": 1.0
+      },
+      "consistent_folds": {
+       "need": 2,
+       "pass": false,
+       "value": [
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "drawdown_ok": {
+       "need_below": 30.0,
+       "pass": true,
+       "value": 26.86
+      },
+      "min_oos_trades": {
+       "need": 60,
+       "pass": true,
+       "value": 240
+      },
+      "oos_expectancy_gain": {
+       "need": 0.02,
+       "pass": false,
+       "value": 0.0
+      },
+      "retains_trades": {
+       "need": 0.4,
+       "pass": true,
+       "value": 1.0
+      },
+      "total_retention": {
+       "need": 0.4,
+       "pass": true,
+       "value": 0.954
+      }
+     },
+     "id": "8955846cf38b",
+     "oos_delta_expectancy": 0.0,
+     "param": "blocked_hours_utc",
+     "rationale": "training signals with blocked_hours_utc=3 won too rarely to break even (n=40, expectancy -0.451 per $1)",
+     "value": 3,
+     "verdict": "REJECTED"
+    },
+    {
+     "failed_gates": [
+      "oos_expectancy_gain",
+      "bootstrap_p",
+      "consistent_folds",
+      "blocked_group_really_loses"
+     ],
+     "gates": {
+      "blocked_group_really_loses": {
+       "blocked_n": 0,
+       "blocked_wins": 0,
+       "need_below": 0.0125,
+       "need_blocked_n": 20,
+       "pass": false,
+       "value": 1.0
+      },
+      "bootstrap_p": {
+       "ci95": [
+        0.0,
+        0.0
+       ],
+       "need_below": 0.0125,
+       "pass": false,
+       "value": 1.0
+      },
+      "consistent_folds": {
+       "need": 2,
+       "pass": false,
+       "value": [
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "drawdown_ok": {
+       "need_below": 30.0,
+       "pass": true,
+       "value": 26.86
+      },
+      "min_oos_trades": {
+       "need": 60,
+       "pass": true,
+       "value": 240
+      },
+      "oos_expectancy_gain": {
+       "need": 0.02,
+       "pass": false,
+       "value": 0.0
+      },
+      "retains_trades": {
+       "need": 0.4,
+       "pass": true,
+       "value": 1.0
+      },
+      "total_retention": {
+       "need": 0.4,
+       "pass": true,
+       "value": 0.954
+      }
+     },
+     "id": "0bf356c07e5b",
+     "oos_delta_expectancy": 0.0,
+     "param": "blocked_hours_utc",
+     "rationale": "training signals with blocked_hours_utc=6 won too rarely to break even (n=40, expectancy -0.405 per $1)",
+     "value": 6,
+     "verdict": "REJECTED"
+    }
+   ],
+   "limitations": [
+    "Journal signals are capped per hour and are not limited by the 3-open/1-per-asset exposure rule.",
+    "Outcomes use the broker expiry-timestamp rule on closed candles; OTC prices are broker-synthetic.",
+    "Forward evidence is later PRACTICE scanner signals with measured outcomes, not extra orders."
+   ],
+   "loss_concentrations": [
+    {
+     "dimension": "direction",
+     "losses": 4,
+     "n": 7,
+     "net_stakes": -1.51,
+     "statistically_clear": false,
+     "value": "put",
+     "wins": 3
+    },
+    {
+     "dimension": "hour",
+     "losses": 2,
+     "n": 3,
+     "net_stakes": -1.17,
+     "statistically_clear": false,
+     "value": 13,
+     "wins": 1
+    },
+    {
+     "dimension": "hour",
+     "losses": 3,
+     "n": 6,
+     "net_stakes": -0.51,
+     "statistically_clear": false,
+     "value": 19,
+     "wins": 3
+    },
+    {
+     "dimension": "regime",
+     "losses": 2,
+     "n": 4,
+     "net_stakes": -0.34,
+     "statistically_clear": false,
+     "value": "normal|choppy",
+     "wins": 2
+    }
+   ],
+   "note": "no proposed change passed the strict out-of-sample gates; the strategy is unchanged",
+   "signals_available": 864,
+   "strategy": "M",
+   "verdict": "no_change"
+  }
+ ],
+ "safety": [],
+ "stop_reason": "trade_cap",
+ "verdict": "no_change"
+}
