@@ -43,7 +43,7 @@ MIN_REMOVED = 20               # blocked signals needed (out of sample) to judge
 FORWARD_MIN_TRADES = 50
 FORWARD_MIN_DAYS = 2
 RETEST_GROWTH = 1.3
-REVIEW_SCHEMA_VERSION = 2  # nested SignalJournal shadow-result schema; forces stale batch reviews to be re-run
+REVIEW_SCHEMA_VERSION = 3  # executed-trade loss hints now seed training-only hypotheses; re-run older batch reviews
 SETTLED_WIN, SETTLED_LOSS, SETTLED_DRAW = "won", "lost", "draw"
 LIMITATIONS = ("Journal signals are capped per hour and are not limited by the 3-open/1-per-asset exposure rule.",
                "Outcomes use the broker expiry-timestamp rule on closed candles; OTC prices are broker-synthetic.",
