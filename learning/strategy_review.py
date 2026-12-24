@@ -101,7 +101,7 @@ def observations(rows, strategy, expiry):
 
 def _trade_timestamp(trade):
     """UTC epoch for an executed trade; missing timestamps are excluded from training hints."""
-    raw = trade.get("settled_at") or trade.get("reserved_at")
+    raw = trade.get("reserved_at") or trade.get("settled_at")
     if isinstance(raw, (int, float)):
         return int(raw)
     if not raw:
