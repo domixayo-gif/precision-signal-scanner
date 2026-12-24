@@ -1118,7 +1118,7 @@ def refresh_learning_status(min_interval=120):
 
 def batch_housekeeping():
     """Called from the main loop: settle stale orders, close finished batches, report, start the next batch."""
-    global OVERLAY      # the freshly promoted filter must reach the scanner's module-level state
+    global OVERLAY      # the learned filter loaded for the next batch must replace the module-level one
     try:
         BATCH.expire_stale()
         _handle_cap_and_target()

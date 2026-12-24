@@ -270,7 +270,7 @@ class NextBatchTests(Base):
     def test_batch_number_survives_restart(self):
         m = self.make("A")
         self.lose_batch(m); m.finalize(); m.archive_closed(); m.mark_report_sent()
-        m.set_learning("reviewed", "no_change")          # the next batch only opens after the learning review
+        m.set_learning("reviewed", "no_change")          # the next batch waits for its learning review
         self.assertEqual(m.begin_next(), 2)
         self.trade(m, 5000, -1.0)
         again = self.make("B")
@@ -308,7 +308,7 @@ class LearningStatusTests(Base):
                 break
         m.finalize(); m.archive_closed(); m.mark_report_sent()
         self.assertEqual(m.awaiting_learning(), [1])
-        self.assertEqual(m.begin_next(), 0)               # blocked until the review is recorded
+        self.assertEqual(m.begin_next(), 0)               # blocked until the review has completed
         m.set_learning_for(1, "reviewed", "no_change")
         self.assertEqual(m.awaiting_learning(), [])
         self.assertEqual(m.begin_next(), 2)
