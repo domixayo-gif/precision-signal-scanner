@@ -279,3 +279,27 @@ class OverlayTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CurrentJournalSchemaTests(unittest.TestCase):
+    def test_observations_reads_current_nested_shadow_results_and_legacy_rows(self):
+        rows = [
+            {"id": "nested-win", "ts": T0, "strategy": "E", "asset": "EURUSD-OTC",
+             "direction": "call", "regime": "fast|clean",
+             "shadow": {"2": {"target_ts": T0 + 120, "result": "win"}}},
+            {"id": "nested-loss", "ts": T0 + 60, "strategy": "E", "asset": "GBPUSD-OTC",
+             "direction": "put", "regime": "slow|mixed",
+             "shadow": {"2": {"target_ts": T0 + 180, "result": "loss"}}},
+            {"id": "legacy-win", "ts": T0 + 120, "strategy": "E", "asset": "AUDCAD-OTC",
+             "direction": "call", "regime": "fast|clean", "shadow": {"2": "win"}},
+            {"id": "wrong-expiry", "ts": T0 + 180, "strategy": "E", "asset": "EURUSD-OTC",
+             "direction": "call", "regime": "fast|clean",
+             "shadow": {"1": {"target_ts": T0 + 240, "result": "win"}}},
+            {"id": "unknown", "ts": T0 + 240, "strategy": "E", "asset": "EURUSD-OTC",
+             "direction": "call", "regime": "fast|clean",
+             "shadow": {"2": {"target_ts": T0 + 360, "result": "unknown"}}},
+        ]
+        got = sr.observations(rows, "E", 2)
+        self.assertEqual([(o["id"], o["result"]) for o in got],
+                         [("nested-win", "win"), ("nested-loss", "loss"), ("legacy-win", "win")])
+        self.assertEqual(sr.observations(rows, "M", 2), [])
