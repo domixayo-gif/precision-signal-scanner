@@ -24,7 +24,7 @@ These are constants in code, not environment variables. The learning system cann
 State files on `bot-state`: `batch_state.json` (live), `batches/batch-NNNN.json` (closed batches), `learning/` (ledger, reviews, overlay).
 
 ## Learning loop
-When a batch stops at the **loss limit** the scanner asks the `Learning cycle (research only)` workflow to review it (it also runs every 6 hours as a fallback):
+When any batch closes, the scanner asks the `Learning cycle (research only)` workflow to review it (it also runs every 6 hours as a fallback):
 1. Find the strategy that actually traded (B, M, E or F). Strategy E (EMA Precision Pullback) is reviewed from its own journal outcomes.
 2. Analyse executed trades and the strategy's whole signal journal for loss concentrations (hour, asset, market regime, direction).
 3. Propose one-element **block-only** filters from the training part of the journal.
