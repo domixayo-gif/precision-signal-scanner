@@ -84,8 +84,10 @@ def run_cycle(cfg):
     criteria = _load_criteria(cfg, ledger)
     registry = Registry(cfg.state_dir, ledger)
     if registry.baseline_id() is None:
-        gid = registry.create(family.DEFAULT_PARAMS, None, "genesis: the live Strategy E rule as deployed (never validated)", "genesis_unvalidated")
-        registry.set_baseline(gid, "genesis seed: current live rule, measured but unvalidated")
+        gid = registry.create(family.DEFAULT_PARAMS, None,
+                              "genesis: Z-family research baseline; NOT the live EMA Strategy E rule",
+                              "genesis_unvalidated")
+        registry.set_baseline(gid, "genesis seed: unvalidated Z-family research baseline; never deployed to EMA E")
 
     store = SignalStore(os.path.join(cfg.state_dir, "signals.db"))
     mirror = os.path.join(cfg.state_dir, "signals.jsonl")
@@ -138,7 +140,7 @@ def run_cycle(cfg):
         out["deterioration"] = evaluation.detect_deterioration(trades, criteria)
         if out["deterioration"]["status"] == "DETERIORATING":
             ledger.append("deterioration_alert", {"version": base_id, "details": out["deterioration"]["reasons"]})
-    live = [o for o in store.observations(strategy="E", source="live_journal") if o["expiry"] == 5]
+    live = [o for o in store.observations(strategy="E", source="live_journal") if o["expiry"] == 2]
     if live:
         out["live_E"] = evaluation.evaluate(live, criteria)
         out["live_E_deterioration"] = evaluation.detect_deterioration(live, criteria)

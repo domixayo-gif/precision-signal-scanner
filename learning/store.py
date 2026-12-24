@@ -66,7 +66,12 @@ class SignalStore:
             sig = {"id": row["id"], "strategy": row.get("strategy") or "?", "asset": row.get("asset") or "?",
                    "direction": row["direction"], "ts": row.get("ts", 0), "regime": row.get("regime", ""),
                    "conditions": row.get("conditions") or {}}
-            outcomes = {m: r for m, r in (row.get("shadow") or {}).items() if isinstance(r, str)}
+            outcomes = {}
+            for minutes, shadow in (row.get("shadow") or {}).items():
+                # SignalJournal currently stores {target_ts, result}; accept legacy flat strings too.
+                result = shadow.get("result") if isinstance(shadow, dict) else shadow
+                if result in ("win", "loss", "draw"):
+                    outcomes[str(minutes)] = result
             added += self.add_signal(sig, outcomes, source)
             trade = row.get("trade")
             if trade and trade.get("outcome"):

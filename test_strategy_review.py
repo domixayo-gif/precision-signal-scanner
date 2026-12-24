@@ -10,6 +10,7 @@ import strategy_overlay
 from learning import strategy_review as sr
 from learning.criteria import Criteria
 from learning.ledger import Ledger
+from learning.store import SignalStore
 from learning.safety import INVARIANTS, verify_scanner_invariants
 
 REPO = os.path.dirname(os.path.abspath(__file__))
@@ -80,6 +81,20 @@ class ReviewTests(Env):
         rec = self.review_file(1)
         self.assertEqual([r["strategy"] for r in rec["reviews"]], ["E"])
         self.assertEqual(rec["safety"], [])
+
+    def test_stale_pre_schema_reviews_are_rebuilt_from_nested_journal_data(self):
+        self.put_batch(batch_record(1, "E"))
+        os.makedirs(os.path.join(self.state, "batch_reviews"))
+        with open(os.path.join(self.state, "batch_reviews", "batch-0001.json"), "w") as handle:
+            json.dump({"batch": 1, "verdict": "no_change"}, handle)
+        rows = journal(8, 21, "E")
+        for row in rows:
+            row["shadow"] = {k: {"target_ts": row["ts"] + int(k) * 60, "result": value}
+                             for k, value in row["shadow"].items()}
+        out = self.run_review(rows)
+        self.assertEqual(out["reviewed"], [{"batch": 1, "verdict": self.review_file(1)["verdict"]}])
+        self.assertEqual(self.review_file(1)["review_schema_version"], sr.REVIEW_SCHEMA_VERSION)
+        self.assertGreater(self.review_file(1)["reviews"][0].get("signals_available", 0), 0)
 
     def test_every_closed_batch_is_reviewed_once_and_open_batches_are_not(self):
         self.put_batch(batch_record(1, "M", stop="profit_target"))
@@ -279,3 +294,48 @@ class OverlayTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CurrentJournalSchemaTests(unittest.TestCase):
+    def test_observations_reads_current_nested_shadow_results_and_legacy_rows(self):
+        rows = [
+            {"id": "nested-win", "ts": T0, "strategy": "E", "asset": "EURUSD-OTC",
+             "direction": "call", "regime": "fast|clean",
+             "shadow": {"2": {"target_ts": T0 + 120, "result": "win"}}},
+            {"id": "nested-loss", "ts": T0 + 60, "strategy": "E", "asset": "GBPUSD-OTC",
+             "direction": "put", "regime": "slow|mixed",
+             "shadow": {"2": {"target_ts": T0 + 180, "result": "loss"}}},
+            {"id": "legacy-win", "ts": T0 + 120, "strategy": "E", "asset": "AUDCAD-OTC",
+             "direction": "call", "regime": "fast|clean", "shadow": {"2": "win"}},
+            {"id": "wrong-expiry", "ts": T0 + 180, "strategy": "E", "asset": "EURUSD-OTC",
+             "direction": "call", "regime": "fast|clean",
+             "shadow": {"1": {"target_ts": T0 + 240, "result": "win"}}},
+            {"id": "unknown", "ts": T0 + 240, "strategy": "E", "asset": "EURUSD-OTC",
+             "direction": "call", "regime": "fast|clean",
+             "shadow": {"2": {"target_ts": T0 + 360, "result": "unknown"}}},
+        ]
+        got = sr.observations(rows, "E", 2)
+        self.assertEqual([(o["id"], o["result"]) for o in got],
+                         [("nested-win", "win"), ("nested-loss", "loss"), ("legacy-win", "win")])
+        self.assertEqual(sr.observations(rows, "M", 2), [])
+
+    def test_signal_store_ingests_nested_shadow_results(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = SignalStore(os.path.join(d, "signals.db"))
+            snapshot = {"rows": [{
+                "id": "live-e-1", "strategy": "E", "asset": "EURUSD-OTC",
+                "direction": "call", "ts": T0, "regime": "fast|clean",
+                "conditions": {"adx14": 25},
+                "shadow": {
+                    "1": {"target_ts": T0 + 60, "result": "loss"},
+                    "2": {"target_ts": T0 + 120, "result": "win"},
+                    "5": {"target_ts": T0 + 300, "result": "unknown"},
+                },
+                "trade": {"order_id": "order-1", "expiry": 2, "stake": 1.0,
+                          "outcome": "WIN", "net": 0.83},
+            }]}
+            self.assertEqual(store.ingest_journal(snapshot), 1)
+            rows = store.observations(strategy="E", source="live_journal")
+            self.assertEqual([(r["expiry"], r["result"]) for r in rows], [(1, "loss"), (2, "win")])
+            self.assertEqual(store.counts(), {"signals": 1, "outcomes": 2, "live_trades": 1})
+            store.close()

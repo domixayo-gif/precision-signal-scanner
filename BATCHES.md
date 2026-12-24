@@ -24,8 +24,8 @@ These are constants in code, not environment variables. The learning system cann
 State files on `bot-state`: `batch_state.json` (live), `batches/batch-NNNN.json` (closed batches), `learning/` (ledger, reviews, overlay).
 
 ## Learning loop
-When a batch stops at the **loss limit** the scanner asks the `Learning cycle (research only)` workflow to review it (it also runs every 6 hours as a fallback):
-1. Find the strategy that actually traded (B, M or F). Strategy E (EMA Precision Pullback) is reviewed like B, M and F.
+When any batch closes, the scanner asks the `Learning cycle (research only)` workflow to review it (it also runs every 6 hours as a fallback):
+1. Find the strategy that actually traded (B, M, E or F). Strategy E (EMA Precision Pullback) is reviewed from its own journal outcomes.
 2. Analyse executed trades and the strategy's whole signal journal for loss concentrations (hour, asset, market regime, direction).
 3. Propose one-element **block-only** filters from the training part of the journal.
 4. Backtest each on later unseen data: >=60 kept trades, >=40% retention, gain >= 0.02/trade, day-block bootstrap, >=2 of 3 folds, drawdown, and an exact test that the **blocked** signals really lose.
@@ -34,6 +34,10 @@ When a batch stops at the **loss limit** the scanner asks the `Learning cycle (r
 If any step fails, the strategy keeps its existing rules. `python -m learning overlay-retire --strategy M --reason "..."` removes a promoted filter.
 
 **What the learning loop can never change:** the stake, the -$20/+$30/100 limits, PRACTICE-only, the expiry, the strategy's entry rules, martingale rules (none exist). `learning/safety.py` checks these against the source on every run and aborts if they drifted; overlays that contain any other key are rejected by the scanner.
+
+## Research-family distinction
+
+The historical-candle `learning.engine` experiments use a separate Z-score mean-reversion family (Z). They are not Strategy E (EMA20/50 pullback). Only `review-batches` reviews the strategy that actually traded. The live E journal uses nested shadow outcomes (`{target_ts, result}`), which the reviewer must read; legacy flat outcome strings are also supported.
 
 ## Honest limits
 - Evidence comes from the signal journal (capped at 40 signals per strategy per hour, not exposure-limited) on broker-synthetic OTC prices.

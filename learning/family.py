@@ -1,8 +1,9 @@
 """A parameterised, causal signal family (reversion at extremes) that can be replayed on historical candles.
 
-DEFAULT_PARAMS reproduces the live Strategy E rule (z-score of the last 15 closes >= 3.0, slow-market gate, 5-minute
-expiry) so the genesis baseline is exactly what the scanner trades today. Every other variant differs from a parent in
-exactly ONE parameter, which is what makes the experiments controlled.
+This is a separate Z-score mean-reversion RESEARCH family. It is NOT the live EMA Strategy E
+(EMA20/50 pullback, ADX/DI, CHOP25/ATR and 5-minute trend confirmation). Its results must never
+be described as Strategy E performance or deployed as EMA E parameters. Every candidate differs
+from its Z-family parent in exactly ONE parameter, which makes experiments controlled.
 
 Causality: a signal on candle i sees only candles[..i] (all closed). Entry is the OPEN of candle i+1 (+ENTRY_DELAY seconds),
 expiry uses order_expiry.calculate_raw_expiry (the broker rule the live order uses), exit is the close at that timestamp.
