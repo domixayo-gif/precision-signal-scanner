@@ -1,8 +1,8 @@
-# Learning report 2026-12-24 19:13 UTC
+# Learning report 2026-12-24 19:14 UTC
 
-- Ledger: intact (head `0e7e8f7cea9e14f1`)
+- Ledger: intact (head `5042fadc7b9cf92a`)
 - Safety invariants held: $1 fixed stake, $10 daily loss limit, $10 profit stop, 50-trade cap, no martingale, no real money.
-- Memory: 1372 signals, 6792 outcomes, 206 live trades (134 new live signals this cycle, 1238 restored from the mirror)
+- Memory: 1372 signals, 6792 outcomes, 206 live trades (0 new live signals this cycle, 1372 restored from the mirror)
 - Baseline: `Z-b4aa2d527c` (genesis_unvalidated)
 
 ## What changed
