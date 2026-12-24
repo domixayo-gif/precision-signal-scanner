@@ -10,6 +10,7 @@ import strategy_overlay
 from learning import strategy_review as sr
 from learning.criteria import Criteria
 from learning.ledger import Ledger
+from learning.store import SignalStore
 from learning.safety import INVARIANTS, verify_scanner_invariants
 
 REPO = os.path.dirname(os.path.abspath(__file__))
@@ -303,3 +304,24 @@ class CurrentJournalSchemaTests(unittest.TestCase):
         self.assertEqual([(o["id"], o["result"]) for o in got],
                          [("nested-win", "win"), ("nested-loss", "loss"), ("legacy-win", "win")])
         self.assertEqual(sr.observations(rows, "M", 2), [])
+
+    def test_signal_store_ingests_nested_shadow_results(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = SignalStore(os.path.join(d, "signals.db"))
+            snapshot = {"rows": [{
+                "id": "live-e-1", "strategy": "E", "asset": "EURUSD-OTC",
+                "direction": "call", "ts": T0, "regime": "fast|clean",
+                "conditions": {"adx14": 25},
+                "shadow": {
+                    "1": {"target_ts": T0 + 60, "result": "loss"},
+                    "2": {"target_ts": T0 + 120, "result": "win"},
+                    "5": {"target_ts": T0 + 300, "result": "unknown"},
+                },
+                "trade": {"order_id": "order-1", "expiry": 2, "stake": 1.0,
+                          "outcome": "WIN", "net": 0.83},
+            }]}
+            self.assertEqual(store.ingest_journal(snapshot), 1)
+            rows = store.observations(strategy="E", source="live_journal")
+            self.assertEqual([(r["expiry"], r["result"]) for r in rows], [(1, "loss"), (2, "win")])
+            self.assertEqual(store.counts(), {"signals": 1, "outcomes": 2, "live_trades": 1})
+            store.close()
