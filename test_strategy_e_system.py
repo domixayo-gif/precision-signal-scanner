@@ -227,7 +227,7 @@ class LearningTriggerTests(unittest.TestCase):
     def test_the_scheduled_cycle_is_kept_as_a_backup(self):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".github", "workflows", "learning.yml")) as handle:
             text = handle.read()
-        self.assertIn('cron: "40 */6 * * *"', text)
+        self.assertIn('cron: "40 * * * *"', text)
         self.assertIn("workflow_dispatch", text)
         self.assertIn("cancel-in-progress: false", text)         # reviews queue, never overlap
 
