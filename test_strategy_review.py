@@ -259,6 +259,30 @@ class StrategyELoopTests(Env):
         self.assertEqual(set(doc["filters"]), {"blocked_hours_utc", "blocked_assets", "blocked_regimes", "direction"})
 
 
+class ExecutedTradeHintTests(unittest.TestCase):
+    def test_only_statistically_clear_training_trade_hints_seed_candidates(self):
+        hints = [
+            {"dimension": "direction", "value": "put", "n": 60, "wins": 20, "losses": 40,
+             "net_stakes": -23.4, "statistically_clear": True},
+            {"dimension": "hour", "value": 15, "n": 28, "wins": 8, "losses": 20,
+             "net_stakes": -13.36, "statistically_clear": True},
+            {"dimension": "asset", "value": "EURUSD-OTC", "n": 30, "wins": 20, "losses": 10,
+             "net_stakes": 6.6, "statistically_clear": False},
+        ]
+        got = sr.generate_hypotheses([], {}, 0.83, hints)
+        pairs = {(h["param"], h["value"]) for h in got}
+        self.assertIn(("direction", "call"), pairs)  # block PUTs by allowing CALL only
+        self.assertIn(("blocked_hours_utc", 15), pairs)
+        self.assertNotIn(("blocked_assets", "EURUSD-OTC"), pairs)
+        self.assertTrue(all(h.get("source") == "executed_training_trades" for h in got))
+        self.assertTrue(all("executed training trades" in h["rationale"] for h in got))
+
+    def test_trade_timestamp_uses_settlement_time_and_utc(self):
+        trade = {"settled_at": "2026-12-24T15:32:02Z", "reserved_at": "2026-12-24T15:30:08Z"}
+        self.assertEqual(sr._trade_timestamp(trade), 1798126208)
+        self.assertIsNone(sr._trade_timestamp({"settled_at": "not-a-date"}))
+
+
 class OverlayTests(unittest.TestCase):
     def good(self, **filters):
         return {"strategy": "M", "status": "promoted", "version": "O-1", "filters": filters or {"blocked_hours_utc": [14]}}
