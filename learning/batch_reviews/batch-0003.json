@@ -1,6 +1,6 @@
 {
  "batch": 3,
- "created_ts": 1798152443.1768417,
+ "created_ts": 1798175581.9803188,
  "invariants": {
   "batch_loss_limit": 20.0,
   "batch_max_trades": 100,
@@ -11,7 +11,7 @@
   "stake": 1.0
  },
  "net": -19.55,
- "review_schema_version": 2,
+ "review_schema_version": 3,
  "reviews": [
   {
    "batch": 3,
@@ -39,7 +39,7 @@
    "hypotheses": [
     {
      "hinted_by_batch": false,
-     "id": "0967b6069c1c",
+     "id": "366b01cc8c2b",
      "n_train": 40,
      "note": "already tested on essentially the same data",
      "param": "blocked_hours_utc",
@@ -50,7 +50,7 @@
     },
     {
      "hinted_by_batch": false,
-     "id": "a55e6fad0ccc",
+     "id": "debeadbdc9f7",
      "n_train": 24,
      "note": "already tested on essentially the same data",
      "param": "blocked_hours_utc",
@@ -140,7 +140,7 @@
     }
    ],
    "note": "no proposed change passed the strict out-of-sample gates; the strategy is unchanged",
-   "signals_available": 563,
+   "signals_available": 806,
    "strategy": "E",
    "verdict": "no_change"
   }

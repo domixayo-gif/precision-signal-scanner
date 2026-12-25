@@ -1,6 +1,6 @@
 {
  "batch": 1,
- "created_ts": 1798152443.1768417,
+ "created_ts": 1798175581.9803188,
  "invariants": {
   "batch_loss_limit": 20.0,
   "batch_max_trades": 100,
@@ -11,7 +11,7 @@
   "stake": 1.0
  },
  "net": -8.55,
- "review_schema_version": 2,
+ "review_schema_version": 3,
  "reviews": [
   {
    "batch": 1,
@@ -49,7 +49,7 @@
       "blocked_group_really_loses": {
        "blocked_n": 0,
        "blocked_wins": 0,
-       "need_below": 0.0167,
+       "need_below": 0.05,
        "need_blocked_n": 20,
        "pass": false,
        "value": 1.0
@@ -59,7 +59,7 @@
         0.0,
         0.0
        ],
-       "need_below": 0.0167,
+       "need_below": 0.05,
        "pass": false,
        "value": 1.0
       },
@@ -75,12 +75,12 @@
       "drawdown_ok": {
        "need_below": 30.0,
        "pass": false,
-       "value": 45.02
+       "value": 74.6
       },
       "min_oos_trades": {
        "need": 60,
        "pass": true,
-       "value": 251
+       "value": 494
       },
       "oos_expectancy_gain": {
        "need": 0.02,
@@ -95,10 +95,10 @@
       "total_retention": {
        "need": 0.4,
        "pass": true,
-       "value": 0.929
+       "value": 0.95
       }
      },
-     "id": "0967b6069c1c",
+     "id": "366b01cc8c2b",
      "oos_delta_expectancy": 0.0,
      "param": "blocked_hours_utc",
      "rationale": "training signals with blocked_hours_utc=12 won too rarely to break even (n=40, expectancy -0.422 per $1)",
@@ -117,7 +117,7 @@
       "blocked_group_really_loses": {
        "blocked_n": 0,
        "blocked_wins": 0,
-       "need_below": 0.0125,
+       "need_below": 0.025,
        "need_blocked_n": 20,
        "pass": false,
        "value": 1.0
@@ -127,7 +127,7 @@
         0.0,
         0.0
        ],
-       "need_below": 0.0125,
+       "need_below": 0.025,
        "pass": false,
        "value": 1.0
       },
@@ -143,12 +143,12 @@
       "drawdown_ok": {
        "need_below": 30.0,
        "pass": false,
-       "value": 45.02
+       "value": 74.6
       },
       "min_oos_trades": {
        "need": 60,
        "pass": true,
-       "value": 251
+       "value": 494
       },
       "oos_expectancy_gain": {
        "need": 0.02,
@@ -163,10 +163,10 @@
       "total_retention": {
        "need": 0.4,
        "pass": true,
-       "value": 0.957
+       "value": 0.97
       }
      },
-     "id": "a55e6fad0ccc",
+     "id": "debeadbdc9f7",
      "oos_delta_expectancy": 0.0,
      "param": "blocked_hours_utc",
      "rationale": "training signals with blocked_hours_utc=13 won too rarely to break even (n=24, expectancy -0.390 per $1)",
@@ -254,7 +254,7 @@
     }
    ],
    "note": "no proposed change passed the strict out-of-sample gates; the strategy is unchanged",
-   "signals_available": 563,
+   "signals_available": 806,
    "strategy": "E",
    "verdict": "no_change"
   },
@@ -284,70 +284,6 @@
    "hypotheses": [
     {
      "failed_gates": [
-      "blocked_group_really_loses"
-     ],
-     "gates": {
-      "blocked_group_really_loses": {
-       "blocked_n": 38,
-       "blocked_wins": 18,
-       "need_below": 0.01,
-       "need_blocked_n": 20,
-       "pass": false,
-       "value": 0.22976
-      },
-      "bootstrap_p": {
-       "ci95": [
-        0.0221,
-        0.0221
-       ],
-       "need_below": 0.01,
-       "pass": true,
-       "value": 0.0
-      },
-      "consistent_folds": {
-       "need": 2,
-       "pass": true,
-       "value": [
-        0.0111,
-        -0.0205,
-        0.0899
-       ]
-      },
-      "drawdown_ok": {
-       "need_below": 30.0,
-       "pass": true,
-       "value": 21.18
-      },
-      "min_oos_trades": {
-       "need": 60,
-       "pass": true,
-       "value": 202
-      },
-      "oos_expectancy_gain": {
-       "need": 0.02,
-       "pass": true,
-       "value": 0.0221
-      },
-      "retains_trades": {
-       "need": 0.4,
-       "pass": true,
-       "value": 0.842
-      },
-      "total_retention": {
-       "need": 0.4,
-       "pass": true,
-       "value": 0.803
-      }
-     },
-     "id": "dfbb9be9f775",
-     "oos_delta_expectancy": 0.0221,
-     "param": "blocked_regimes",
-     "rationale": "training signals with blocked_regimes=normal|choppy won too rarely to break even (n=132, expectancy -0.196 per $1)",
-     "value": "normal|choppy",
-     "verdict": "REJECTED"
-    },
-    {
-     "failed_gates": [
       "oos_expectancy_gain",
       "bootstrap_p",
       "consistent_folds",
@@ -357,7 +293,7 @@
       "blocked_group_really_loses": {
        "blocked_n": 6,
        "blocked_wins": 5,
-       "need_below": 0.0083,
+       "need_below": 0.0056,
        "need_blocked_n": 20,
        "pass": false,
        "value": 0.97337
@@ -367,7 +303,7 @@
         -0.0139,
         -0.0139
        ],
-       "need_below": 0.0083,
+       "need_below": 0.0056,
        "pass": false,
        "value": 1.0
       },
@@ -406,7 +342,7 @@
        "value": 0.968
       }
      },
-     "id": "4a73dcaf58e1",
+     "id": "0d403d4486f6",
      "oos_delta_expectancy": -0.0139,
      "param": "blocked_assets",
      "rationale": "training signals with blocked_assets=USDINR-OTC won too rarely to break even (n=22, expectancy -0.501 per $1)",
@@ -424,7 +360,7 @@
       "blocked_group_really_loses": {
        "blocked_n": 0,
        "blocked_wins": 0,
-       "need_below": 0.0071,
+       "need_below": 0.005,
        "need_blocked_n": 20,
        "pass": false,
        "value": 1.0
@@ -434,7 +370,7 @@
         0.0,
         0.0
        ],
-       "need_below": 0.0071,
+       "need_below": 0.005,
        "pass": false,
        "value": 1.0
       },
@@ -473,7 +409,7 @@
        "value": 0.954
       }
      },
-     "id": "aef91d73dbe4",
+     "id": "49aae6bfaf4d",
      "oos_delta_expectancy": 0.0,
      "param": "blocked_hours_utc",
      "rationale": "training signals with blocked_hours_utc=3 won too rarely to break even (n=40, expectancy -0.451 per $1)",
@@ -491,7 +427,7 @@
       "blocked_group_really_loses": {
        "blocked_n": 0,
        "blocked_wins": 0,
-       "need_below": 0.0063,
+       "need_below": 0.0045,
        "need_blocked_n": 20,
        "pass": false,
        "value": 1.0
@@ -501,7 +437,7 @@
         0.0,
         0.0
        ],
-       "need_below": 0.0063,
+       "need_below": 0.0045,
        "pass": false,
        "value": 1.0
       },
@@ -540,11 +476,78 @@
        "value": 0.954
       }
      },
-     "id": "7955916ab6ba",
+     "id": "00886c8dbd6c",
      "oos_delta_expectancy": 0.0,
      "param": "blocked_hours_utc",
      "rationale": "training signals with blocked_hours_utc=6 won too rarely to break even (n=40, expectancy -0.405 per $1)",
      "value": 6,
+     "verdict": "REJECTED"
+    },
+    {
+     "failed_gates": [
+      "oos_expectancy_gain",
+      "bootstrap_p",
+      "consistent_folds",
+      "blocked_group_really_loses"
+     ],
+     "gates": {
+      "blocked_group_really_loses": {
+       "blocked_n": 0,
+       "blocked_wins": 0,
+       "need_below": 0.0042,
+       "need_blocked_n": 20,
+       "pass": false,
+       "value": 1.0
+      },
+      "bootstrap_p": {
+       "ci95": [
+        0.0,
+        0.0
+       ],
+       "need_below": 0.0042,
+       "pass": false,
+       "value": 1.0
+      },
+      "consistent_folds": {
+       "need": 2,
+       "pass": false,
+       "value": [
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "drawdown_ok": {
+       "need_below": 30.0,
+       "pass": true,
+       "value": 26.86
+      },
+      "min_oos_trades": {
+       "need": 60,
+       "pass": true,
+       "value": 240
+      },
+      "oos_expectancy_gain": {
+       "need": 0.02,
+       "pass": false,
+       "value": 0.0
+      },
+      "retains_trades": {
+       "need": 0.4,
+       "pass": true,
+       "value": 1.0
+      },
+      "total_retention": {
+       "need": 0.4,
+       "pass": true,
+       "value": 0.954
+      }
+     },
+     "id": "1a636a1220fb",
+     "oos_delta_expectancy": 0.0,
+     "param": "blocked_hours_utc",
+     "rationale": "training signals with blocked_hours_utc=1 won too rarely to break even (n=40, expectancy -0.359 per $1)",
+     "value": 1,
      "verdict": "REJECTED"
     }
    ],

@@ -1,4 +1,4 @@
-# Strategy learning cycle 20261224-224723 UTC
+# Strategy learning cycle 20261225-051301 UTC
 
 Batches reviewed this cycle: 1, 2, 3
 
@@ -31,12 +31,12 @@ Batches reviewed this cycle: 1, 2, 3
 - Weakness seen: direction put lost 4 of 7 (not yet statistically clear).
 - Weakness seen: hour 13 lost 2 of 3 (not yet statistically clear).
 - Weakness seen: hour 19 lost 3 of 6 (not yet statistically clear).
-- Proposed: block blocked_regimes = normal|choppy (training signals with blocked_regimes=normal|choppy won too rarely to break even (n=132, expectancy -0.196 per $1)). Historical (out-of-sample) test: REJECTED, failed gates: blocked_group_really_loses, out-of-sample gain 0.0221.
 - Proposed: block blocked_assets = USDINR-OTC (training signals with blocked_assets=USDINR-OTC won too rarely to break even (n=22, expectancy -0.501 per $1)). Historical (out-of-sample) test: REJECTED, failed gates: oos_expectancy_gain, bootstrap_p, consistent_folds, blocked_group_really_loses, out-of-sample gain -0.0139.
 - Proposed: block blocked_hours_utc = 3 (training signals with blocked_hours_utc=3 won too rarely to break even (n=40, expectancy -0.451 per $1)). Historical (out-of-sample) test: REJECTED, failed gates: oos_expectancy_gain, bootstrap_p, consistent_folds, blocked_group_really_loses, out-of-sample gain 0.0.
 - Proposed: block blocked_hours_utc = 6 (training signals with blocked_hours_utc=6 won too rarely to break even (n=40, expectancy -0.405 per $1)). Historical (out-of-sample) test: REJECTED, failed gates: oos_expectancy_gain, bootstrap_p, consistent_folds, blocked_group_really_loses, out-of-sample gain 0.0.
+- Proposed: block blocked_hours_utc = 1 (training signals with blocked_hours_utc=1 won too rarely to break even (n=40, expectancy -0.359 per $1)). Historical (out-of-sample) test: REJECTED, failed gates: oos_expectancy_gain, bootstrap_p, consistent_folds, blocked_group_really_loses, out-of-sample gain 0.0.
 - Applied so far: 0; rolled back so far: 0.
 - **Next learning action:** Study the next closed batch; the strategy stays on its current version.
 
 Learning can only BLOCK signals. It cannot change the $1 stake, $20 loss limit, $30 profit target, 100-trade cap, PRACTICE-only rule, expiry or entry conditions.
-Ledger head: 87923d090d4371df1714c768dd483c2311445ba954453a4060525c5a81a2619e
+Ledger head: e38a5ce6a14e51db8db7c692a37d4bbcaf97e69fd851dad6f2670536da3d6b7c
