@@ -12,6 +12,7 @@ on:
     paths:
       - "learning/**"
       - "test_strategy_review.py"
+      - "test_strategy_e_system.py"
       - ".github/workflows/learning.yml"
   # Review closed batches hourly instead of leaving a closed batch waiting for six hours.
   schedule:
