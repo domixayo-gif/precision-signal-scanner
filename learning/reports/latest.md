@@ -1,8 +1,8 @@
-# Learning report 2026-12-25 19:00 UTC
+# Learning report 2026-12-25 23:34 UTC
 
-- Ledger: intact (head `ef7ad3e2b06d95c2`)
+- Ledger: intact (head `13d3da233f2ecafc`)
 - Safety invariants held: fixed $1.00 stake, -$20.00 batch stop, +$30.00 batch target, 100-trade cap, PRACTICE only, no martingale.
-- Memory: 2060 signals, 10231 outcomes, 279 live trades (228 new live signals this cycle, 1832 restored from the mirror)
+- Memory: 2168 signals, 10771 outcomes, 279 live trades (108 new live signals this cycle, 2060 restored from the mirror)
 - Baseline: `Z-b4aa2d527c` (genesis_unvalidated)
 
 ## What changed
@@ -15,6 +15,6 @@ No candle history found yet. Run `python fetch_history.py` (read-only) so resear
 
 ## Live signal record (Strategy E, 2-minute shadow outcomes)
 
-- 1189 trades, win rate 49.5% (95% range 46.7%-52.4%, break-even 54.6%), expectancy -0.092/trade, net -109.9 units, profit factor 0.815, max drawdown 120.8 units
-- Status FAILING; deterioration DETERIORATING
+- 1297 trades, win rate 50.3% (95% range 47.5%-53.0%, break-even 54.6%), expectancy -0.079/trade, net -102.7 units, profit factor 0.839, max drawdown 123.5 units
+- Status FAILING; deterioration HEALTHY
 
