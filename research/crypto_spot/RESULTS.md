@@ -36,6 +36,6 @@ Rule equity is marked to market every 4h bar and is in cash when out of the mark
 | ETH 2023-24 | +32% | -53% | 57% | +180% | -45% |
 | ETH 2025 | +53% | -28% | 48% | +15% | -62% |
 
-Reading: the rule did **not** beat buy and hold on return in 4 of 6 cells (BTC all three, ETH 2021-22 and 2023-24); it only won on ETH 2025.
+Reading: the rule beat buy and hold on return in only 2 of 6 cells (BTC 2021-22, where holding fell 43%, and ETH 2025); it lost in the other 4 (BTC 2023-24 and 2025, ETH 2021-22 and 2023-24).
 Its advantage is a smaller drawdown in most cells (not in BTC 2023-24, where it matched, nor ETH 2023-24, where it was worse), by being in cash about half the time.
 So the rule's profit is mostly the coins rising, as suspected: it captures part of the uptrend and avoids part of the crashes. It is a risk-reduced way to hold crypto, not proof of an edge over holding.
