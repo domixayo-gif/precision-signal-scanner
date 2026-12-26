@@ -5,7 +5,7 @@ It cannot touch the IQ Option scanner; it lives in its own folder and its own wo
 
 - Strategy: 4h EMA 50/200 trend following, long-only (see `research/crypto_spot/RESULTS.md`). Unproven.
 - Costs simulated: 0.1% fee + 0.02% slippage per side.
-- Limits: $100 fixed size per trade (no martingale), $1,000 paper start, $50 daily loss stop, $100 daily profit stop, 10 trades/day.
+- Limits: $10 fixed size per trade (no martingale), $100 paper start, $5 daily loss stop, $10 daily profit stop, 10 trades/day.
 - State and a readable `STATUS.md` are committed by the workflow to the `crypto-bot-state` branch.
 
 Run locally: `python -m crypto_bot.run --state state/paper.json`. Tests: `python -m unittest test_crypto_bot`.
