@@ -86,7 +86,11 @@ class StrategyEPipelineTests(unittest.TestCase):
 
     def scan(self, case):
         fetch, _, _ = feed_for(case)
-        with mock.patch.object(scanner, "fetch_candles", fetch), mock.patch.object(scanner, "get_asset_names", lambda: ["EURUSD"]), \
+        # Strategy E is the Bollinger+RSI reversion now; its own rules are tested in test_bollinger_reversion.py,
+        # so this pipeline test feeds the scanner a fixed signal and checks journal -> queue -> order -> batch.
+        fake = lambda asset, closed, secs, five: ({"asset": asset, "direction": "call" if case is UP else "put",
+                                                   "candle_time": int(closed[-1]["from"]) + 60, "price": 1.0}, "")
+        with mock.patch.object(scanner, "calculate_bb_signal", fake), mock.patch.object(scanner, "fetch_candles", fetch), mock.patch.object(scanner, "get_asset_names", lambda: ["EURUSD"]), \
              mock.patch.object(scanner, "ensure_connection", lambda: True), mock.patch.object(scanner, "REQUEST_PAUSE_SECONDS", 0), \
              mock.patch.object(scanner.EMA_TRADE_HISTORY, "record_scan_summary", lambda **k: None):
             scanner.IQ = object(); scanner.ASSET_CURSOR = 0; scanner.SCAN_IN_PROGRESS = True
@@ -102,13 +106,16 @@ class StrategyEPipelineTests(unittest.TestCase):
         self.assertEqual(scanner.ACTIVE_STRATEGY, "E")
         self.assertFalse(scanner.AUTO_MODE)                      # selecting never starts trading
         s = scanner.STRATEGY_SETTINGS["E"]
-        self.assertEqual((s["expiry_minutes"], s["scan_interval_seconds"], s["lookback"]), (2, 30, 300))
+        self.assertEqual((s["expiry_minutes"], s["scan_interval_seconds"], s["lookback"]), (20, 30, 60))
+        self.assertEqual(s["order_target_minutes"], 15)
+        self.assertIn("UNPROVEN", s["name"])
         self.assertNotIn("signal_only", s)
 
     def test_a_valid_e_signal_is_journaled_queued_and_executed_with_a_fixed_stake(self):
         self.scan(UP)
         found = scanner.EXECUTION_QUEUE.get_nowait()
-        self.assertEqual((found["strategy"], found["direction"], found["expiry_minutes"]), ("E", "call", 2))
+        self.assertEqual((found["strategy"], found["direction"], found["expiry_minutes"]), ("E", "call", 20))
+        self.assertEqual(found["order_target_minutes"], 15)
         self.assertIn(found["journal_id"], scanner.JOURNAL.pending)
         client = FakeClient(reply=(True, 4242)); scanner.IQ = client
         self.assertTrue(scanner.execute_signal(found))

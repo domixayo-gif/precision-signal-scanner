@@ -51,3 +51,8 @@ EV per $1 at an 83% payout (the standard error is about +/-3.4 points, so these 
 At an 80% payout the same cells range from -1% to +5% (BTC) and -1% to +6% (ETH), so the sign depends on the broker's actual payout, which cannot be checked from here.
 The sign is unproven. A forward test needs at least a few thousand trades to tell +2% from 0.
 Script: `delay_1s.py` (needs 1s klines from the same Binance mirror, `.../klines/BTCUSDT/1s/`).
+
+## Addendum: IQ Option's own candles (45 days) and the Strategy E decision
+`iq_grid.py` (33 strategies x timeframes 1m/5m/15m x expiries 1-30 min, first 65% selection / last 35% check): OTC pairs average -8.5% per trade at every timeframe and expiry and nothing passed screening;
+regular pairs average -6%. Only Bollinger reversion on 5m candles with 10-20 minute expiry was positive on both parts (+4% to +12%), `iq_real_expiry.py` re-runs it with IQ's actual expiry mapping.
+`ml_horizon.py`: gradient boosting on crypto predicts the next 5/10/15/20-minute direction right 52% of the time overall (loses at 83% payout); only its top-5% confident calls reach 55-58%, and 2025 was weaker.

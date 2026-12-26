@@ -146,7 +146,7 @@ class SafetyStopTests(unittest.TestCase):
         batch = self._fresh_batch()
         scanner.ACTIVE_STRATEGY = "E"
         self.assertNotIn("signal_only", scanner.STRATEGY_SETTINGS["E"])
-        self.assertEqual(scanner.STRATEGY_SETTINGS["E"]["expiry_minutes"], 2)
+        self.assertEqual(scanner.STRATEGY_SETTINGS["E"]["expiry_minutes"], 20)
 
     def test_local_state_blocks_resume_after_safety_stop(self):
         d = tempfile.mkdtemp()
