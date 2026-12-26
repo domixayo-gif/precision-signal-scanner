@@ -52,7 +52,14 @@ At an 80% payout the same cells range from -1% to +5% (BTC) and -1% to +6% (ETH)
 The sign is unproven. A forward test needs at least a few thousand trades to tell +2% from 0.
 Script: `delay_1s.py` (needs 1s klines from the same Binance mirror, `.../klines/BTCUSDT/1s/`).
 
-## Addendum: IQ Option's own candles (45 days) and the Strategy E decision
-`iq_grid.py` (33 strategies x timeframes 1m/5m/15m x expiries 1-30 min, first 65% selection / last 35% check): OTC pairs average -8.5% per trade at every timeframe and expiry and nothing passed screening;
-regular pairs average -6%. Only Bollinger reversion on 5m candles with 10-20 minute expiry was positive on both parts (+4% to +12%), `iq_real_expiry.py` re-runs it with IQ's actual expiry mapping.
-`ml_horizon.py`: gradient boosting on crypto predicts the next 5/10/15/20-minute direction right 52% of the time overall (loses at 83% payout); only its top-5% confident calls reach 55-58%, and 2025 was weaker.
+## Addendum 2: out-of-time test of the shipped Strategy E rule (fails)
+After shipping, IQ's history was re-fetched back to 2026-10-27 (about 62 days). The extra 15 days (Oct 27 to Nov 11) were never used to choose the rule. `iq_out_of_time.py`, Bollinger(20,2)+RSI14 reversion, 5-minute candles, IQ's real expiry mapping, 15 s delay, 8 regular pairs, ties refunded, 83% payout:
+
+| Window | Trades | Win rate | EV per $1 |
+|---|---|---|---|
+| Selection window (Nov 11 on) | 2,355 | 57.1% | +4.5% |
+| Earlier, untouched window (Oct 27 to Nov 11) | 985 | 46.1% | -15.6% |
+| Both together | 3,340 | about 53.9% | about -0.5% |
+
+The rule makes money only in the period it was picked from. Treat it as regime-dependent and unproven; expected result of the combined sample is about zero or slightly negative. Same pattern for Bollinger 2.5 and reversion-only variants.
+Strategies and variants examined in total for this decision: 33 rule families x 3 timeframes x 4-8 expiries on IQ data, a gradient-boosting model on crypto, and 792 crypto combinations.
