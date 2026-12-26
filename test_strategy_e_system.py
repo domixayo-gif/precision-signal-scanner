@@ -99,6 +99,7 @@ class StrategyEPipelineTests(unittest.TestCase):
     def test_e_is_selectable_through_the_normal_mechanism_and_turns_auto_off(self):
         self.assertEqual(scanner.parse_strategy_command("E"), "E")
         self.assertEqual(scanner.parse_strategy_command("E - EMA"), "E")
+        self.assertEqual(scanner.parse_strategy_command("E — BOLLINGER"), "E")
         scanner.ACTIVE_STRATEGY = "M"
         with mock.patch.object(scanner, "persist_active_strategy", lambda s: True), mock.patch.object(scanner, "persist_auto_mode", lambda e: True):
             scanner.AUTO_MODE = True

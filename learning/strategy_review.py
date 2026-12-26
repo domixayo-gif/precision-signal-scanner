@@ -33,7 +33,7 @@ from learning.safety import INVARIANTS, verify_scanner_invariants
 from trade_stats import breakeven_win_rate, summarize
 
 SIGNAL_ONLY = ()               # no strategy is signal-only any more; kept so a future one can be refused again
-DEFAULT_EXPIRY = {"B": 2, "M": 1, "E": 2, "F": 2}
+DEFAULT_EXPIRY = {"B": 2, "M": 1, "E": 15, "F": 2}
 MIN_STRATEGY_TRADES = 5        # settled trades of a strategy in a batch before it is reviewed at all
 MIN_GROUP = 15                 # observations in a group before it can become a hypothesis
 MIN_TRAIN_SIGNALS = 150

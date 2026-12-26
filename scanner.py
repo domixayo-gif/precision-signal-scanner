@@ -245,7 +245,7 @@ def telegram_send(message, keyboard=True):
     if keyboard:
         payload["reply_markup"] = {"keyboard": [
             [{"text":"B — BREAKOUT"},{"text":"M — MOMENTUM"}],
-            [{"text":"E — EMA"},{"text":"F — FUSION"}],
+            [{"text":"E — BOLLINGER"},{"text":"F — FUSION"}],
             [{"text":"START AUTO"}],
             [{"text":"STOP AUTO"},{"text":"SCAN MARKET"}],
             [{"text":"STATUS"}],
@@ -1793,7 +1793,8 @@ def parse_strategy_command(command):
         "M": "M", "/M": "M", "STRATEGY M": "M", "/STRATEGY M": "M",
         "M - MOMENTUM": "M", "MOMENTUM": "M", "MOMENTUM 10": "M",
         "E": "E", "/E": "E", "STRATEGY E": "E", "/STRATEGY E": "E",
-        "E - EMA": "E", "EMA": "E", "EMA STRATEGY": "E",
+        "E - BOLLINGER": "E", "BOLLINGER": "E", "BOLLINGER RSI": "E",
+        "E - EMA": "E", "EMA": "E", "EMA STRATEGY": "E",     # old button text still on some phones: selects the CURRENT E
         "F": "F", "/F": "F", "STRATEGY F": "F", "/STRATEGY F": "F",
         "F - FUSION": "F", "FUSION": "F", "PRECISION FUSION X": "F",
     }
