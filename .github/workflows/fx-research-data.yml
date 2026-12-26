@@ -1,30 +1,29 @@
 name: FX research data (lite)
-# Research only: downloads public Dukascopy 1-minute FX candles and commits them to the research-data-lite branch.
+# Research only: downloads public Dukascopy 1-minute FX candles, committing each pair-year to research-data-lite as it finishes.
 # Never touches the broker, the scanner or any secret.
 on:
   workflow_dispatch:
   push:
     branches: [claude/fx-research]
-    paths: [".github/workflows/fx-research-data-lite.yml", "research/fx/fetch_dukascopy.py"]
+    paths: [".github/workflows/fx-research-data.yml", "research/fx/fetch_dukascopy.py"]
 permissions:
   contents: write
 jobs:
   fetch:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - run: pip install numpy
-      - name: Download
-        run: python research/fx/fetch_dukascopy.py fxdata EURUSD,GBPUSD,USDJPY,AUDUSD 2023 2025 2>&1 | tee fx_log.txt
-      - name: Publish to research-data-lite branch
+      - name: Download one pair-year at a time and publish each
         run: |
-          du -sh fxdata
           git config user.name "fx-research"; git config user.email "fx-research@users.noreply.github.com"
-          git checkout --orphan research-data-lite
-          git rm -rf . -q || true
-          mkdir -p data && mv fxdata/* data/ && mv fx_log.txt data/
-          git add data && git commit -qm "FX 1-minute data (Dukascopy)"
-          git push -f origin research-data-lite
+          git fetch origin research-data-lite 2>/dev/null && git worktree add ../pub FETCH_HEAD || { git worktree add --detach ../pub; (cd ../pub && git checkout --orphan research-data-lite && git rm -rf . -q || true); }
+          mkdir -p ../pub/data
+          for y in 2025 2024 2023; do for p in EURUSD GBPUSD USDJPY AUDUSD; do
+            python research/fx/fetch_dukascopy.py fxdata $p $y $y 2>&1 | tee -a ../pub/data/log.txt
+            cp fxdata/*.npz ../pub/data/ 2>/dev/null || true
+            (cd ../pub && git add data && git commit -qm "$p $y" && git push -f origin HEAD:research-data-lite) || true
+          done; done
