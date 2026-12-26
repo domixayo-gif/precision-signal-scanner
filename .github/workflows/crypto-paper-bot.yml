@@ -1,0 +1,40 @@
+name: Crypto paper bot (simulated money only)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "7,37 * * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: crypto-paper-bot
+  cancel-in-progress: false
+
+jobs:
+  paper:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m unittest test_crypto_bot
+      - name: Restore state
+        run: |
+          mkdir -p state
+          if git ls-remote --exit-code --heads origin crypto-bot-state >/dev/null 2>&1; then
+            git fetch --depth 1 origin crypto-bot-state
+            git --work-tree=state checkout FETCH_HEAD -- . 2>/dev/null || true
+            git reset -q
+          fi
+      - name: Run one paper cycle
+        run: python -m crypto_bot.run --state state/paper.json
+      - name: Save state
+        run: |
+          d=$(mktemp -d); cp state/paper.json state/STATUS.md "$d"/
+          git config user.name "crypto-paper-bot"; git config user.email "bot@users.noreply.github.com"
+          git checkout --orphan crypto-bot-state-new && git rm -rf -q . && cp "$d"/* . 
+          git add paper.json STATUS.md && git commit -q -m "paper bot state" && git push -f origin HEAD:crypto-bot-state
