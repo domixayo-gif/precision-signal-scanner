@@ -1,0 +1,30 @@
+name: FX research data
+# Research only: downloads public Dukascopy 1-minute FX candles and commits them to the research-data branch.
+# Never touches the broker, the scanner or any secret.
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/fx-research]
+    paths: [".github/workflows/fx-research-data.yml", "research/fx/fetch_dukascopy.py"]
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install numpy
+      - name: Download
+        run: python research/fx/fetch_dukascopy.py fxdata EURUSD,GBPUSD,USDJPY,AUDUSD,USDCAD,USDCHF,EURJPY,EURGBP 2022 2025 2>&1 | tee fx_log.txt
+      - name: Publish to research-data branch
+        run: |
+          du -sh fxdata
+          git config user.name "fx-research"; git config user.email "fx-research@users.noreply.github.com"
+          git checkout --orphan research-data
+          git rm -rf . -q || true
+          mkdir -p data && mv fxdata/* data/ && mv fx_log.txt data/
+          git add data && git commit -qm "FX 1-minute data (Dukascopy)"
+          git push -f origin research-data
