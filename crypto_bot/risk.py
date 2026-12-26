@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import time
 
-NOTIONAL_PER_TRADE = 100.0   # fixed simulated size, never scaled up after a loss (no martingale)
-DAILY_LOSS_LIMIT = 50.0      # stop opening trades for the day when equity is this far below the day's start
-DAILY_PROFIT_STOP = 100.0
+START_CASH = 100.0           # simulated starting balance
+NOTIONAL_PER_TRADE = 10.0   # fixed simulated size, never scaled up after a loss (no martingale)
+DAILY_LOSS_LIMIT = 5.0      # stop opening trades for the day when equity is this far below the day's start
+DAILY_PROFIT_STOP = 10.0
 MAX_TRADES_PER_DAY = 10
 
 

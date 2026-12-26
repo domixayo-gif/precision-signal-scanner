@@ -49,7 +49,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--state", default="state/paper.json")
     a = ap.parse_args()
-    br = B.PaperBroker(a.state)
+    br = B.PaperBroker(a.state, risk.START_CASH)
+    if br.s["start_cash"] != risk.START_CASH and not br.s["trades"] and not br.s["positions"]:
+        br = B.PaperBroker(a.state + ".reset", risk.START_CASH)  # nothing traded yet: restart at the new balance
+        br.path = a.state
     log, eq = cycle(br, feed.closed_candles)
     br.save()
     with open(a.state.rsplit("/", 1)[0] + "/STATUS.md" if "/" in a.state else "STATUS.md", "w") as f:
