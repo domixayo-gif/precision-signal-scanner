@@ -36,3 +36,18 @@ a standard deviation of about $10 per 100 trades. A result of "double $20" canno
 - If you want to keep testing, the only valid next step is a forward test on the PRACTICE account: BTC/ETH crypto assets, signal at 5-minute close, entry within
   about 10 seconds, 5-minute expiry, a few hundred trades, compared against the break-even rate of the payout actually shown by the broker.
 - Reproduce: `research/strategy_e/download_data.sh`, then `python research/strategy_e/run_grid.py` (writes `grid_results.csv`).
+
+## Addendum: finer entry-delay test (1-second data)
+Eight month-long 1-second BTC/ETH files (2024-03, 2024-09, 2025-03, 2025-08), same RSI(3) 5m reversion, 5-minute expiry, about 880 trades per cell for the trend-filtered version.
+EV per $1 at an 83% payout (the standard error is about +/-3.4 points, so these are not distinguishable from zero):
+
+| Delay after 5m close | BTC trend | ETH trend |
+|---|---|---|
+| 0s | +6.3% | +7.6% |
+| 10s | +1.5% | +4.2% |
+| 30s | +3.7% | +0.6% |
+| 60s | +3.2% | +2.0% |
+
+At an 80% payout the same cells range from -1% to +5% (BTC) and -1% to +6% (ETH), so the sign depends on the broker's actual payout, which cannot be checked from here.
+The sign is unproven. A forward test needs at least a few thousand trades to tell +2% from 0.
+Script: `delay_1s.py` (needs 1s klines from the same Binance mirror, `.../klines/BTCUSDT/1s/`).
