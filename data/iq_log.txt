@@ -1,0 +1,20 @@
+EURUSD-OTC: 64575 candles
+GBPUSD-OTC: 64735 candles
+USDJPY-OTC: 64735 candles
+EURJPY-OTC: 64705 candles
+AUDUSD-OTC: 0 candles
+EURGBP-OTC: 64705 candles
+USDCHF-OTC: 64735 candles
+NZDUSD-OTC: 64735 candles
+AUDCAD-OTC: 64575 candles
+USDCAD-OTC: 0 candles
+EURUSD: 45162 candles
+GBPUSD: 45162 candles
+USDJPY: 45161 candles
+EURJPY: 45161 candles
+AUDUSD: 45160 candles
+EURGBP: 45160 candles
+USDCHF: 45160 candles
+USDCAD: 45159 candles
+Asset AUDUSD-OTC not found on consts
+Asset USDCAD-OTC not found on consts
