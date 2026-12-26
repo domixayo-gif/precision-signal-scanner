@@ -1,0 +1,15 @@
+{
+ "cash": 100.0,
+ "start_cash": 100.0,
+ "positions": {},
+ "trades": [],
+ "halted": false,
+ "day": "",
+ "day_start_equity": 100.0,
+ "last_bar": {
+  "BTCUSDT": 1798286399999,
+  "ETHUSDT": 1798286399999
+ },
+ "last_run": 1798286888.133437,
+ "equity": 100.0
+}
