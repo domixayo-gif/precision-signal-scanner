@@ -16,7 +16,8 @@ import strategy_overlay
 import uuid
 from remote_state import GitHubFileStore
 from momentum_strategy import calculate_signal as calculate_momentum_signal
-from ema_strategy import calculate_signal as calculate_ema_signal
+from ema_strategy import calculate_signal as calculate_ema_signal  # kept for the EMA research/history tools
+from bollinger_reversion import calculate_signal as calculate_bb_signal
 from session_reporting import SessionLedger
 from ema_trade_history import EmaTradeHistory
 from fusion_strategy import calculate_signal as calculate_fusion_signal
@@ -100,7 +101,9 @@ FIVE_MIN_FETCH_COUNT = 100
 STRATEGY_SETTINGS = {
     "B": {"name": "Breakout & Retest", "expiry_minutes": 2, "scan_interval_seconds": 30, "lookback": 60},
     "M": {"name": "Momentum 10", "expiry_minutes": 1, "scan_interval_seconds": 60, "lookback": 50},
-    "E": {"name": "EMA Precision Pullback — EMA20/50 + ADX/DI + CHOP25/ATR + 5m trend", "expiry_minutes": 2, "scan_interval_seconds": 30, "lookback": 300},
+    # UNPROVEN TEST: Bollinger+RSI reversion on 5m candles, regular pairs only. "expiry_minutes" is the longest the broker may
+    # pick (used to track the order); the order asks IQ for ~15 minutes, which its expiry table maps to 10, 15 or 20 minutes.
+    "E": {"name": "Bollinger+RSI Reversion (UNPROVEN TEST, 5m, ~15-min expiry, regular pairs)", "expiry_minutes": 20, "order_target_minutes": 15, "scan_interval_seconds": 30, "lookback": 60},
     "F": {"name": "Precision Fusion X — Strict Confluence", "expiry_minutes": 2, "scan_interval_seconds": 30, "lookback": 300},
 }
 ACTIVE_STRATEGY = "E"
@@ -202,10 +205,13 @@ def annotate_signal(signal, strategy, closed, closed_5m, candles, timeframe):
         if decision.avoid:
             logging.info("Signal skipped by evidence: %s %s regime=%s (%s)", strategy, signal.get("asset"), decision.regime, decision.reason)
             return False
-        if int(decision.expiry) != int(signal.get("expiry_minutes", decision.expiry)):
+        if signal.get("order_target_minutes"):
+            pass   # the strategy fixes its own order duration (Strategy E); evidence never changes it
+        elif int(decision.expiry) != int(signal.get("expiry_minutes", decision.expiry)):
             logging.info("Adaptive expiry: %s %s %s -> %dm (%s)", strategy, signal.get("asset"), decision.regime,
                          decision.expiry, decision.reason)
-        signal["expiry_minutes"] = int(decision.expiry)
+        if not signal.get("order_target_minutes"):
+            signal["expiry_minutes"] = int(decision.expiry)
     except Exception:
         logging.exception("Adaptive expiry annotation failed; using the strategy's existing expiry.")
     return True
@@ -806,15 +812,13 @@ def send_indicator_signal(signal, manual=False):
                   f"5-minute trend: {signal.get('trend_5m', 'unknown')} | ALMA: {signal.get('alma_direction', 'unknown')}\n"
                   f"CHOP25: {signal.get('choppiness', 'unknown')} | ADX14: {signal.get('adx14', 0):.2f} | RSI14: {signal.get('rsi14', 0):.2f}")
     else:
-        detail = (f"EMA20: {signal.get('ema20', 0):.6f} | EMA50: {signal.get('ema50', 0):.6f}\n"
-                  f"ADX14: {signal.get('adx14', 0):.2f} | +DI/-DI: {signal.get('plus_di14', 0):.2f}/{signal.get('minus_di14', 0):.2f}\n"
-                  f"RSI14: {signal.get('rsi14', 0):.2f} | CHOP25: {signal.get('chop25', 0):.2f}\n"
-                  f"ATR14: {signal.get('atr14', 0):.6f} | Extension: {signal.get('extension_atr', 0):.2f} ATR\n"
-                  f"5-minute trend: {signal.get('trend_5m', 'unknown').upper()}")
+        detail = (f"UNPROVEN TEST — Bollinger(20,2)+RSI14 reversion, 5-minute candle\n"
+                  f"Close: {signal.get('price', 0):.6f} | Bands: {signal.get('bb_lower', 0):.6f} .. {signal.get('bb_upper', 0):.6f}\n"
+                  f"RSI14: {signal.get('rsi14', 0):.2f}")
     telegram_send(
         f"📣 {strategy} — {name} SIGNAL\n{display_asset(signal.get('asset'))} — {direction}\n"
         f"Entry: closed 1-minute candle ({lagos_time(stamp)})\n{detail}\n"
-        f"Expiry: {expiry} minute(s)\n"
+        f"Expiry: {('~' + str(int(signal.get('order_target_minutes'))) + ' (broker picks 10/15/20)') if signal.get('order_target_minutes') else expiry} minute(s)\n"
         f"{'MANUAL SCAN — no trade placed.' if manual else 'AUTO MODE — PRACTICE order only.'}"
     )
 
@@ -833,6 +837,8 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
             error_text = "IQ Option disconnected; reconnect failed."
             return
         assets = get_asset_names()
+        if strategy == "E":
+            assets = [a for a in assets if not str(a).upper().endswith("OTC")]   # E is tested on regular pairs only
         total = len(assets)
         LAST_ASSET_COUNT = total
         if not assets:
@@ -871,15 +877,14 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
             if strategy == "M":
                 signal, reason = calculate_momentum_signal(asset, closed, CANDLE_SECONDS)
             elif strategy == "E":
-                # EMA Precision requires 260 closed 1-minute candles plus
-                # 80 closed 5-minute candles for higher-timeframe alignment.
+                # Strategy E (Bollinger+RSI reversion) uses only the closed 5-minute candles.
                 trend_candles = fetch_candles(asset, timeframe=300, count=FIVE_MIN_FETCH_COUNT)
                 if trend_candles is None:
                     signal, reason = None, "5-minute EMA trend candle request timed out"
                 else:
                     closed_trend = [c for c in trend_candles
                                     if int(c.get("from") or 0) + 300 <= now]
-                    signal, reason = calculate_ema_signal(
+                    signal, reason = calculate_bb_signal(
                         asset, closed, CANDLE_SECONDS, closed_trend
                     )
             else:
@@ -898,6 +903,7 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
                 signal.update({
                     "strategy": strategy, "generation": generation,
                     "expiry_minutes": settings["expiry_minutes"],
+                    "order_target_minutes": settings.get("order_target_minutes", settings["expiry_minutes"]),
                     "max_signal_age_seconds": MAX_SIGNAL_AGE_SECONDS,
                 })
                 stamp = int(signal["candle_time"])
@@ -1459,8 +1465,11 @@ def execute_signal(signal):
                 server_time = getattr(getattr(getattr(client, "api", None), "timesync", None),
                                       "server_timestamp", None)
                 from order_expiry import calculate_raw_expiry
-                raw_expiry = calculate_raw_expiry(server_time, expiry_minutes)
-                option_type = "turbo" if expiry_minutes <= 5 else "binary"
+                target_minutes = int(signal.get("order_target_minutes", expiry_minutes))
+                raw_expiry = calculate_raw_expiry(server_time, target_minutes)
+                option_type = "turbo" if target_minutes <= 5 else "binary"
+                logging.info("Expiry request: target=%sm -> broker expiry in %.0fs (%s)", target_minutes,
+                             raw_expiry - float(server_time), option_type)
                 response = client.buy_by_raw_expirations(
                     order_stake, broker_asset, direction, option_type, raw_expiry
                 )
@@ -1924,7 +1933,7 @@ def process_telegram_update(update):
     elif command in ("STATUS", "/STATUS"):
         telegram_send(status_message())
     elif command in ("/HELP", "HELP"):
-        telegram_send("Strategy buttons: B — Breakout & Retest; M — Momentum 10; E — EMA 20/50 + ADX 14 + RSI 14; F — Precision Fusion X strict confluence\nSTART AUTO — enable PRACTICE trades for the selected strategy\nSTOP AUTO — stop new orders\nSCAN MARKET — report-only scan\nREGULAR PAIRS / OTC PAIRS / BOTH MARKETS — choose market\nSTATUS — scanner status\nSwitching strategy always turns AUTO OFF. One strategy can trade at a time. A broker-confirmed session P/L report is sent when AUTO ends.")
+        telegram_send("Strategy buttons: B — Breakout & Retest; M — Momentum 10; E — Bollinger+RSI reversion (UNPROVEN TEST, regular pairs); F — Precision Fusion X strict confluence\nSTART AUTO — enable PRACTICE trades for the selected strategy\nSTOP AUTO — stop new orders\nSCAN MARKET — report-only scan\nREGULAR PAIRS / OTC PAIRS / BOTH MARKETS — choose market\nSTATUS — scanner status\nSwitching strategy always turns AUTO OFF. One strategy can trade at a time. A broker-confirmed session P/L report is sent when AUTO ends.")
     else:
         telegram_send("Unknown command. Use B, M, E, F, START AUTO, STOP AUTO, SCAN MARKET, REGULAR PAIRS, OTC PAIRS, BOTH MARKETS, STATUS, or /HELP.")
 

@@ -82,13 +82,13 @@ class SignalMathTests(unittest.TestCase):
 
 
 class RetiredFromStrategyETests(unittest.TestCase):
-    """The z-score rule is research-only now; Strategy E is the EMA Precision Pullback again."""
+    """The z-score rule is research-only now; Strategy E is the Bollinger+RSI reversion test."""
     def test_z_score_is_not_wired_into_the_scanner(self):
         import scanner
-        self.assertTrue(hasattr(scanner, "calculate_ema_signal"))
+        self.assertTrue(hasattr(scanner, "calculate_bb_signal"))
         self.assertFalse(hasattr(scanner, "zscore_strategy"))
         self.assertNotIn("signal_only", scanner.STRATEGY_SETTINGS["E"])
-        self.assertIn("EMA", scanner.STRATEGY_SETTINGS["E"]["name"])
+        self.assertIn("Bollinger", scanner.STRATEGY_SETTINGS["E"]["name"])
         self.assertEqual(scanner.STAKE, 1.0)
 
 
