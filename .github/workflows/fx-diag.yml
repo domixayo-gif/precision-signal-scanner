@@ -1,0 +1,23 @@
+name: FX source diagnostic (research)
+on:
+  push:
+    branches: [claude/fx-research]
+    paths: [".github/workflows/fx-diag.yml"]
+permissions:
+  contents: write
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe sources
+        run: |
+          {
+          echo "== dukascopy one day"; for i in 1 2 3; do curl -s -o /tmp/d.bi5 -m 20 -w "http=%{http_code} size=%{size_download} time=%{time_total}\n" "https://datafeed.dukascopy.com/datafeed/EURUSD/2025/05/14/BID_candles_min_1.bi5"; done
+          echo "== dukascopy 20 in parallel"; time (for d in 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20; do curl -s -o /dev/null -m 20 -w "%{http_code} " "https://datafeed.dukascopy.com/datafeed/EURUSD/2025/04/$d/BID_candles_min_1.bi5" & done; wait; echo)
+          echo "== histdata"; curl -s -o /dev/null -m 20 -w "http=%{http_code}\n" "https://www.histdata.com/download-free-forex-historical-data/?/ascii/1-minute-bar-quotes/eurusd/2024"
+          echo "== stooq"; curl -s -m 20 "https://stooq.com/q/d/l/?s=eurusd&i=d" | head -3
+          } > diag.txt 2>&1
+          git config user.name diag; git config user.email diag@users.noreply.github.com
+          git checkout --orphan research-diag; git rm -rf . -q; git add diag.txt; git commit -qm diag; git push -f origin research-diag
