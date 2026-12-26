@@ -1,5 +1,5 @@
 """Fake-broker tests of scanner.execute_signal. No network, no real broker, no money."""
-import os, sys, tempfile, time, types, unittest
+import os, sys, tempfile, threading, time, types, unittest
 from unittest import mock
 
 try:
@@ -37,10 +37,25 @@ def signal(asset="EURUSD"):
             "candle_time": int(time.time()) - 5, "expiry_minutes": 2, "price": 1.1}
 
 
+# "place-practice-order" threads are left alone on purpose: the hung-broker tests keep one blocked for many seconds, and
+# it only hands a reply to a queue; the threads below are the ones that write to BATCH / AUTO_MODE.
+_BOT_THREAD_PREFIXES = ("result-", "reconcile-")
+
+
+def drain_bot_threads(timeout=15.0):
+    """Wait for the scanner's background order/result threads. They write to module-level state (BATCH, AUTO_MODE),
+    so one still running when the next test resets that state corrupts it (it can switch AUTO off mid-test)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline and any(t.is_alive() and t.name.startswith(_BOT_THREAD_PREFIXES)
+                                         for t in threading.enumerate()):
+        time.sleep(0.01)
+
+
 class ExecutionFlowTests(unittest.TestCase):
     _real_practice_mode_verified = staticmethod(scanner.practice_mode_verified)
 
     def setUp(self):
+        drain_bot_threads()                  # leftovers from the previous test or module
         self.sent = []
         patches = [
             mock.patch.object(scanner, "telegram_send", lambda *a, **k: self.sent.append(a[0]) or True),
@@ -75,6 +90,7 @@ class ExecutionFlowTests(unittest.TestCase):
             return -1.0   # every trade LOSES
         p = mock.patch.object(scanner, "get_binary_option_net_profit", fake_net)
         p.start(); self.addCleanup(p.stop)
+        self.addCleanup(drain_bot_threads)   # runs first (LIFO): threads finish while the mocks are still in place
 
     def run_signals(self, client, assets):
         scanner.IQ = client
