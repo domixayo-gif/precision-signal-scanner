@@ -1,0 +1,34 @@
+name: IQ Option candle history (research, read-only)
+# Logs in to the PRACTICE account, only calls get_candles (fetch_history.py), and commits CSVs to the research-data-iq branch.
+# Places no orders. A second login may briefly disconnect the live scanner; the owner said that is acceptable.
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/fx-research]
+    paths: [".github/workflows/iq-candles-research.yml"]
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: python -m pip install -r requirements.txt
+      - name: Download candles (read-only)
+        env:
+          IQ_EMAIL: ${{ secrets.IQ_EMAIL }}
+          IQ_PASSWORD: ${{ secrets.IQ_PASSWORD }}
+        run: |
+          python fetch_history.py --days 45 --out iqdata --assets "EURUSD-OTC,GBPUSD-OTC,USDJPY-OTC,EURJPY-OTC,AUDUSD-OTC,EURGBP-OTC,USDCHF-OTC,NZDUSD-OTC,AUDCAD-OTC,USDCAD-OTC,EURUSD,GBPUSD,USDJPY,EURJPY,AUDUSD,EURGBP,USDCHF,USDCAD" 2>&1 | tee iq_log.txt || true
+      - name: Publish to research-data-iq branch
+        run: |
+          git config user.name "iq-research"; git config user.email "iq-research@users.noreply.github.com"
+          git checkout --orphan research-data-iq
+          git rm -rf . -q || true
+          mkdir -p data && mv iqdata/* data/ 2>/dev/null; mv iq_log.txt data/
+          gzip -f data/*.csv 2>/dev/null || true
+          git add data && git commit -qm "IQ Option 1-minute candles (practice, read-only)"
+          git push -f origin research-data-iq
