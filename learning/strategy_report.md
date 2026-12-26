@@ -1,4 +1,4 @@
-# Strategy learning cycle 20261226-103606 UTC
+# Strategy learning cycle 20261226-134649 UTC
 
 No new closed batch this cycle (forward tests and monitoring still ran).
 
@@ -21,4 +21,4 @@ No new closed batch this cycle (forward tests and monitoring still ran).
 - **Next learning action:** Study the next closed batch; the strategy stays on its current version.
 
 Learning can only BLOCK signals. It cannot change the $1 stake, $20 loss limit, $30 profit target, 100-trade cap, PRACTICE-only rule, expiry or entry conditions.
-Ledger head: 6ffde272dde180eb1a2391e0d0d6a247715968387d97a097e83445d1c256b8ff
+Ledger head: 13c5cdc2a30a72c80a64b7b1a014327d50225ce2a974d9ff85279b6826e2ce30
