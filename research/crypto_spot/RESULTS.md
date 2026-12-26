@@ -23,3 +23,19 @@ Periods: A = 2021-22, B = 2023-24, C = 2025. Reproduce: `download_data.sh` from 
    Buy and hold over the same periods: BTC -44% / +463% / +16%; ETH +64% / +178% / +15%, with drawdowns of 26-79%.
 4. **Verdict: promising but unproven.** About 60 trades in 5 years, mostly in one bull market, is not enough to claim an edge. It trades rarely
    (a few times a year per coin), so a forward paper test needs months, not days.
+
+## Versus simply buying and holding (same periods, same costs for the rule)
+Rule equity is marked to market every 4h bar and is in cash when out of the market. Buy and hold has no costs, so it is slightly flattered.
+
+| Coin / period | Rule return | Rule worst drawdown | Time in market | Buy and hold return | Buy and hold worst drawdown |
+|---|---|---|---|---|---|
+| BTC 2021-22 | -3% | -59% | 40% | -43% | -77% |
+| BTC 2023-24 | +309% | -30% | 66% | +466% | -30% |
+| BTC 2025 | +8% | -18% | 56% | +17% | -31% |
+| ETH 2021-22 | +40% | -65% | 46% | +61% | -81% |
+| ETH 2023-24 | +32% | -53% | 57% | +180% | -45% |
+| ETH 2025 | +53% | -28% | 48% | +15% | -62% |
+
+Reading: the rule did **not** beat buy and hold on return in 4 of 6 cells (BTC all three, ETH 2021-22 and 2023-24); it only won on ETH 2025.
+Its advantage is a smaller drawdown in most cells (not in BTC 2023-24, where it matched, nor ETH 2023-24, where it was worse), by being in cash about half the time.
+So the rule's profit is mostly the coins rising, as suspected: it captures part of the uptrend and avoids part of the crashes. It is a risk-reduced way to hold crypto, not proof of an edge over holding.
