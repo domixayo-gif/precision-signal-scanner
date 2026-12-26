@@ -1,0 +1,8 @@
+EURUSD: 61731 candles
+GBPUSD: 61731 candles
+USDJPY: 61731 candles
+EURJPY: 61731 candles
+AUDUSD: 61731 candles
+EURGBP: 61731 candles
+USDCHF: 61731 candles
+USDCAD: 61731 candles
