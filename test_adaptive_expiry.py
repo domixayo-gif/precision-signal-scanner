@@ -314,6 +314,8 @@ class ScannerWiringTests(unittest.TestCase):
 
     def test_default_expiries_match_scanner_settings(self):
         for key, minutes in expiry_policy.DEFAULT_EXPIRY.items():
+            if self.scanner.STRATEGY_SETTINGS[key].get("order_target_minutes"):
+                continue   # Strategy E fixes its own (longer) order duration; the evidence gate does not apply to it
             self.assertEqual(self.scanner.STRATEGY_SETTINGS[key]["expiry_minutes"], minutes)
 
 
@@ -368,7 +370,7 @@ class ScanPipelineTests(unittest.TestCase):
         while not sc.SCAN_RESULTS_QUEUE.empty():
             sc.SCAN_RESULTS_QUEUE.get_nowait()
         with mock.patch.object(sc, "fetch_candles", broker_like_candles), \
-             mock.patch.object(sc, "calculate_ema_signal", fake_signal), \
+             mock.patch.object(sc, "calculate_bb_signal", fake_signal), \
              mock.patch.object(sc, "get_asset_names", lambda: ["EURUSD"]), \
              mock.patch.object(sc, "ensure_connection", lambda: True), \
              mock.patch.object(sc, "REQUEST_PAUSE_SECONDS", 0), \
@@ -377,7 +379,7 @@ class ScanPipelineTests(unittest.TestCase):
             sc.scan_indicator_market(False, False, "E", sc.STRATEGY_GENERATION)
         result = sc.SCAN_RESULTS_QUEUE.get_nowait()["results"]
         self.assertEqual(len(result), 1)
-        self.assertEqual(result[0]["expiry_minutes"], 2)          # unchanged without evidence
+        self.assertEqual(result[0]["expiry_minutes"], 20)         # E fixes its own order duration; evidence never changes it
         self.assertIn(result[0]["journal_id"], sc.JOURNAL.pending)
         row = sc.JOURNAL.pending[result[0]["journal_id"]]
         self.assertEqual((row["strategy"], row["analysis_timeframe"], row["expiry_chosen"]), ("E", "1m+5m", 2))
