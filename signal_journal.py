@@ -11,7 +11,7 @@ import os
 import threading
 import time
 
-from expiry_policy import SHADOW_EXPIRIES
+from expiry_policy import SHADOW_EXPIRIES, shadow_expiries_for
 from order_expiry import calculate_raw_expiry
 
 UNKNOWN_AFTER_SECONDS = 180   # candle at the expiry still missing this long after it closed => unknown
@@ -99,7 +99,7 @@ class SignalJournal:
             self._seq += 1
             jid = f"{int(now)}-{self._seq}-{signal.get('strategy','?')}-{signal.get('asset','?')}"
             targets = {}
-            for minutes in self.expiries:
+            for minutes in shadow_expiries_for(signal.get("strategy"), self.expiries):
                 try:
                     targets[str(minutes)] = {"target_ts": calculate_raw_expiry(now, minutes), "result": None}
                 except ValueError:

@@ -30,7 +30,7 @@ def journal(days, seed, strategy="M", bad_hour=14, start=T0, per_hour=6, bad_win
             res = "win" if rng.random() < win_p else "loss"
             rows.append({"id": f"{strategy}-{ts}-{k}", "ts": ts + k * 60, "strategy": strategy, "asset": rng.choice(ASSETS),
                          "direction": rng.choice(("call", "put")), "regime": rng.choice(("trend", "range")),
-                         "conditions": {}, "shadow": {"1": res, "2": res, "5": res}})
+                         "conditions": {}, "shadow": {"1": res, "2": res, "5": res, "10": res, "15": res, "20": res}})
     return rows
 
 
@@ -41,7 +41,7 @@ def write_journal(path, rows):
 
 def batch_record(number, strategy="M", losses=20, stop="loss_limit", hour=14):
     trades = [{"key": f"k{i}", "order_id": f"o{i}", "state": "lost", "stake": 1.0, "profit": -1.0, "strategy": strategy,
-               "asset": ASSETS[i % 4], "direction": "call", "expiry": 1, "regime": "trend", "hour": hour} for i in range(losses)]
+               "asset": ASSETS[i % 4], "direction": "call", "expiry": 15 if strategy == "E" else 1, "regime": "trend", "hour": hour} for i in range(losses)]
     return {"batch": number, "status": "closed", "stop_reason": stop, "net": -float(losses), "trades": trades}
 
 

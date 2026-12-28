@@ -23,6 +23,13 @@ from trade_stats import DEFAULT_PAYOUT, summarize, breakeven_win_rate, wilson_in
 # and has not been verified on the broker.
 TRADEABLE_EXPIRIES = (1, 2, 3, 5)
 SHADOW_EXPIRIES = (1, 2, 3, 5, 6)
+# Strategy E (Bollinger+RSI) trades about 15 minutes, so its signals are also measured at the long expiries the broker
+# maps to quarter-hour marks. Shadow-only: this never changes what E actually trades.
+EXTRA_SHADOW_EXPIRIES = {"E": (10, 15, 20)}
+
+
+def shadow_expiries_for(strategy, base=SHADOW_EXPIRIES):
+    return tuple(sorted(set(base) | set(EXTRA_SHADOW_EXPIRIES.get(str(strategy).upper(), ()))))
 
 # Existing safe configuration (identical to STRATEGY_SETTINGS in scanner.py).
 DEFAULT_EXPIRY = {"B": 2, "M": 1, "E": 2, "F": 2}
