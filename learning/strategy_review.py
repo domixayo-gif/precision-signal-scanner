@@ -34,6 +34,12 @@ from trade_stats import breakeven_win_rate, summarize
 
 SIGNAL_ONLY = ()               # no strategy is signal-only any more; kept so a future one can be refused again
 DEFAULT_EXPIRY = {"B": 2, "M": 1, "E": 15, "F": 2}
+# Strategy E was the EMA Precision Pullback (2-minute orders) until 2026-12-26 13:45:41 UTC, then the Bollinger+RSI
+# reversion (~15-minute orders). They are different strategies that happen to share the name "E": the learning loop must
+# never mix their trades or signals. Only data from the current rule era is studied.
+E_ERA_START_TS = 1798292741
+E_ERA_MIN_EXPIRY_MINUTES = 10          # EMA-era orders were 2 minutes; Bollinger orders are 10-20
+REVIEW_EXPIRY = {"E": 15}              # the declared order target; shadow outcomes are measured at exactly this expiry
 MIN_STRATEGY_TRADES = 5        # settled trades of a strategy in a batch before it is reviewed at all
 MIN_GROUP = 15                 # observations in a group before it can become a hypothesis
 MIN_TRAIN_SIGNALS = 150
@@ -93,6 +99,8 @@ def observations(rows, strategy, expiry):
         if res not in ("win", "loss", "draw") or r.get("direction") not in ("call", "put"):
             continue
         ts = int(r.get("ts", 0))
+        if strategy == "E" and ts < E_ERA_START_TS:
+            continue                      # retired EMA-era signal
         out.append({"id": r["id"], "ts": ts, "day": time.strftime("%Y-%m-%d", time.gmtime(ts)), "hour": time.gmtime(ts).tm_hour,
                     "asset": r.get("asset", ""), "direction": r["direction"], "regime": r.get("regime", ""),
                     "result": res, "conditions": r.get("conditions") or {}})
@@ -120,6 +128,8 @@ def executed_trades(batches, strategy):
     for b in batches:
         for t in b.get("trades", []):
             if str(t.get("strategy", "")).upper() == strategy and t.get("state") in (SETTLED_WIN, SETTLED_LOSS, SETTLED_DRAW):
+                if strategy == "E" and int(t.get("expiry") or 0) < E_ERA_MIN_EXPIRY_MINUTES:
+                    continue              # retired EMA-era order (2-minute expiry)
                 out.append({"batch": b.get("batch"), "asset": t.get("asset", ""), "direction": t.get("direction", ""),
                             "regime": t.get("regime", ""), "hour": t.get("hour"), "expiry": t.get("expiry"),
                             "ts": _trade_timestamp(t),
@@ -392,7 +402,7 @@ def review_strategy(ledger, state_dir, batches, rows, strategy, batch_number, cr
     result = {"strategy": strategy, "batch": batch_number, "verdict": "no_change", "hypotheses": [], "limitations": list(LIMITATIONS)}
     trades = executed_trades(batches, strategy)
     expiries = [t["expiry"] for t in trades if t.get("expiry")]
-    expiry = max(set(expiries), key=expiries.count) if expiries else DEFAULT_EXPIRY.get(strategy, 2)
+    expiry = REVIEW_EXPIRY.get(strategy) or (max(set(expiries), key=expiries.count) if expiries else DEFAULT_EXPIRY.get(strategy, 2))
     result["expiry_minutes"] = expiry
     result["executed"] = summarize([t["result"] for t in trades], criteria.payout)
     result["loss_concentrations"] = loss_concentrations(trades, criteria.payout)
