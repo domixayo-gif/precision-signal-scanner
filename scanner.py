@@ -13,6 +13,7 @@ from account_mode import load_account_config, mode_matches, LiveArming
 from risk_limits import DailyLossTracker
 from batch_manager import BatchManager, BATCH_STAKE, BATCH_LOSS_LIMIT, BATCH_PROFIT_TARGET, BATCH_MAX_TRADES
 import strategy_overlay
+import keepalive
 import uuid
 from remote_state import GitHubFileStore
 from momentum_strategy import calculate_signal as calculate_momentum_signal
@@ -145,6 +146,8 @@ TRADE_EXPOSURE = TradeExposureGuard(max_open_trades=MAX_CONCURRENT_TRADES,
                                      expiry_seconds=2 * 60, expiry_grace_seconds=10)
 ORDER_ATTEMPTS = ORDER_ACCEPTED = ORDER_REJECTED = 0
 IN_FLIGHT_ORDER_REQUESTS = 0
+PROCESS_STARTED = LOOP_PROGRESS_AT = time.monotonic()   # keep-alive: when this run began / when the main loop last made progress
+_KEEPALIVE_LAST = [None]
 AUTO_SESSION_GENERATION = 0
 AUTO_STOP_REASON = "Not stopped in this run"
 AUTO_START_REQUESTED = False
@@ -2043,6 +2046,28 @@ def load_remote_journal():
     threading.Thread(target=worker, daemon=True, name="journal-loader").start()
 
 
+def keepalive_tick():
+    """Ask GitHub for a replacement scanner run when this one is about to hit the 6-hour limit or has stopped making progress."""
+    now = time.monotonic()
+    since_last = None if _KEEPALIVE_LAST[0] is None else now - _KEEPALIVE_LAST[0]
+    action = keepalive.decide(now - PROCESS_STARTED, now - LOOP_PROGRESS_AT, IN_FLIGHT_ORDER_REQUESTS, since_last)
+    if not action:
+        return None
+    _KEEPALIVE_LAST[0] = now
+    ok = keepalive.dispatch_next_run(GITHUB_REPOSITORY, GITHUB_TOKEN, GITHUB_REF_NAME)
+    logging.warning("KEEPALIVE: %s -> replacement scanner run %s", action, "REQUESTED" if ok else "could not be requested (will retry)")
+    return action, ok
+
+
+def keepalive_loop():
+    while True:
+        time.sleep(30)
+        try:
+            keepalive_tick()
+        except Exception as exc:
+            logging.warning("KEEPALIVE check failed: %s", type(exc).__name__)
+
+
 def heartbeat():
     global LAST_HEARTBEAT
     if time.time() - LAST_HEARTBEAT < HEARTBEAT_SECONDS:
@@ -2086,7 +2111,11 @@ def main():
     listener.start()
     connect_failures = 0
     consecutive_errors = 0
+    if GITHUB_TOKEN and GITHUB_REPOSITORY:
+        threading.Thread(target=keepalive_loop, daemon=True, name="keepalive").start()
+    global LOOP_PROGRESS_AT
     while RUNNING:
+        LOOP_PROGRESS_AT = time.monotonic()
         try:
             if not listener.is_alive() and TELEGRAM_TOKEN:
                 logging.error("Telegram listener thread died; restarting it.")
