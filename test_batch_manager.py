@@ -196,6 +196,41 @@ class PersistenceTests(Base):
         s = again.summary()
         self.assertEqual((s["open"], s["unverified"], s["net"]), (0, 1, -1.0))
 
+    def test_handover_orphans_are_settled_from_broker_history_not_booked_as_losses(self):
+        m = self.make("A")
+        for n in (1, 2, 3):
+            m.reserve(f"k{n}", meta(n)); m.confirm(f"k{n}", f"o{n}")
+        m.reserve("never", meta(9))                                      # broker never accepted this one
+        again = self.make("B", reconcile_window=bm.RECONCILE_WINDOW_SECONDS)
+        self.clock.t += 60 + bm.STALE_GRACE_SECONDS + 5
+        history = {"o1": 0.87, "o2": -1.0}                               # o3 not indexed yet
+        again.expire_stale(lookup=lambda oid: history.get(oid), skip=())
+        s = again.summary()
+        self.assertEqual((s["wins"], s["losses"], s["open"], s["unverified"]), (1, 1, 1, 1))
+        self.assertEqual(round(s["net"], 2), round(0.87 - 1.0 - 1.0, 2))   # o3 still risk-free of write-off; "never" = -1
+        self.assertEqual(sorted(again.take_reconciled()), [("o1", 0.87), ("o2", -1.0)])
+        history["o3"] = 0.0
+        again.expire_stale(lookup=lambda oid: history.get(oid))
+        self.assertEqual(again.summary()["open"], 0)
+        self.assertEqual(again.summary()["unverified"], 1)
+
+    def test_unfound_order_is_unverified_only_after_the_reconcile_window(self):
+        m = self.make("A", reconcile_window=600)
+        m.reserve("k1", meta(1)); m.confirm("k1", "o1")
+        self.clock.t += 60 + bm.STALE_GRACE_SECONDS + 5
+        m.expire_stale(lookup=lambda oid: None)
+        self.assertEqual((m.summary()["open"], m.summary()["unverified"]), (1, 0))
+        self.clock.t += 601
+        m.expire_stale(lookup=lambda oid: None)
+        self.assertEqual((m.summary()["open"], m.summary()["unverified"]), (0, 1))
+
+    def test_tracked_orders_are_never_reconciled_behind_their_thread(self):
+        m = self.make("A", reconcile_window=600)
+        m.reserve("k1", meta(1)); m.confirm("k1", "o1")
+        self.clock.t += 60 + bm.STALE_GRACE_SECONDS + 5
+        m.expire_stale(lookup=lambda oid: 0.87, skip={"o1"})
+        self.assertEqual(m.summary()["open"], 1)
+
     def test_unreadable_shared_state_blocks_trading(self):
         self.store.fail_load = True
         m = self.make()

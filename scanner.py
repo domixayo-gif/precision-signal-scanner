@@ -11,7 +11,7 @@ from broker_results import get_binary_option_net_profit
 from order_tracking import parse_order_response, match_unrecorded_order
 from account_mode import load_account_config, mode_matches, LiveArming
 from risk_limits import DailyLossTracker
-from batch_manager import BatchManager, BATCH_STAKE, BATCH_LOSS_LIMIT, BATCH_PROFIT_TARGET, BATCH_MAX_TRADES
+from batch_manager import RECONCILE_WINDOW_SECONDS, BatchManager, BATCH_STAKE, BATCH_LOSS_LIMIT, BATCH_PROFIT_TARGET, BATCH_MAX_TRADES
 import strategy_overlay
 import keepalive
 import uuid
@@ -73,7 +73,9 @@ def _archive_batch(number, record):
 # Persistent trading batches ($1 stake, -$20 / +$30 / 100 trades). State is shared on the bot-state branch so a restart
 # resumes the SAME batch. If the state cannot be read or saved, orders are refused (fail closed).
 BATCH = BatchManager(os.path.join(os.getenv("STATE_DIR", "state"), "batch_state.json"), store=_remote_store("batch_state.json"),
-                     archive=_archive_batch, instance_id=f"run-{os.getenv('GITHUB_RUN_ID', 'local')}-{uuid.uuid4().hex[:8]}")
+                     archive=_archive_batch, instance_id=f"run-{os.getenv('GITHUB_RUN_ID', 'local')}-{uuid.uuid4().hex[:8]}",
+                     reconcile_window=RECONCILE_WINDOW_SECONDS)
+TRACKED_ORDERS = set()   # order ids a live result thread in THIS process is waiting on (never reconciled behind its back)
 OVERLAY = None   # validated learned block-only filter for the ACTIVE strategy (see strategy_overlay.py)
 STATUS_STORE = _remote_store("status.json")
 # Adaptive expiry: records every signal + shadow outcomes at 1/2/3/5/6 min. A non-default expiry is used
@@ -1125,11 +1127,39 @@ def refresh_learning_status(min_interval=120):
     threading.Thread(target=worker, daemon=True, name="learning-status").start()
 
 
+def _broker_history_lookup(order_id):
+    """Real net P/L of an orphaned order (left by a previous scanner run) from the broker's closed-option history.
+    Returns None when the broker is unreachable or does not know the order yet; never guesses."""
+    client = IQ
+    if client is None or not practice_mode_verified():
+        return None
+    try:
+        return get_binary_option_net_profit(client, order_id, lock=client_api_lock(client), timeout=12)
+    except Exception:
+        return None
+
+
+def _propagate_reconciled():
+    """Orders settled from broker history after a hand-over: update every other ledger exactly as a normal result would."""
+    for order_id, net in BATCH.take_reconciled():
+        outcome = classify_profit(net)
+        logging.warning("RECONCILED order %s from broker history after a hand-over: %s %s", order_id, outcome, money(net))
+        try:
+            DAILY.record(net)
+            JOURNAL.record_trade_result(order_id, outcome, net)
+            with STATE_LOCK:
+                TRADE_EXPOSURE.complete(order_id)
+            EMA_TRADE_HISTORY.record_result(order_id, outcome, net)
+        except Exception:
+            logging.exception("Could not update secondary ledgers for reconciled order %s.", order_id)
+
+
 def batch_housekeeping():
     """Called from the main loop: settle stale orders, close finished batches, report, start the next batch."""
     global OVERLAY      # the learned filter loaded for the next batch must replace the module-level one
     try:
-        BATCH.expire_stale()
+        BATCH.expire_stale(lookup=_broker_history_lookup, skip=set(TRACKED_ORDERS))
+        _propagate_reconciled()
         _handle_cap_and_target()
         if BATCH.ready_to_finalize():
             closed = BATCH.finalize()
@@ -1174,6 +1204,15 @@ def batch_housekeeping():
 
 def _track_order_result(client, order_id, asset, direction, stake, expiry_minutes, strategy):
     """Wait for the broker-confirmed result in the background (never blocks the scan loop)."""
+    global LAST_ORDER_STATUS
+    TRACKED_ORDERS.add(str(order_id))
+    try:
+        _track_order_result_inner(client, order_id, asset, direction, stake, expiry_minutes, strategy)
+    finally:
+        TRACKED_ORDERS.discard(str(order_id))
+
+
+def _track_order_result_inner(client, order_id, asset, direction, stake, expiry_minutes, strategy):
     global LAST_ORDER_STATUS
     try:
         if not practice_mode_verified():
