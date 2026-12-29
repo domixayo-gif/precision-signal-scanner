@@ -1,0 +1,21 @@
+name: IQ history probe (diagnostic, read-only)
+# Logs in to the PRACTICE account and only reads closed-option history. Places no orders.
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/reconcile-diag]
+    paths: [".github/workflows/iq-history-probe.yml"]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: python -m pip install -r requirements.txt
+      - name: Probe history
+        env:
+          IQ_EMAIL: ${{ secrets.IQ_EMAIL }}
+          IQ_PASSWORD: ${{ secrets.IQ_PASSWORD }}
+        run: python research/diag/history_probe.py 14584175033 14584175198 14582824986 14584172000
