@@ -45,8 +45,15 @@ def batch_record(number, strategy="M", losses=20, stop="loss_limit", hour=14):
     return {"batch": number, "status": "closed", "stop_reason": stop, "net": -float(losses), "trades": trades}
 
 
+SHIPPED_AUTO_PROMOTE = sr.AUTO_PROMOTE      # what production actually ships with (must be False: report-only)
+
+
 class Env(unittest.TestCase):
     def setUp(self):
+        # These tests exercise the promotion/rollback machinery itself, so they switch it on; production ships it OFF
+        # (see ReportOnlyTests below, which proves the shipped default never applies a filter).
+        sr.AUTO_PROMOTE = True
+        self.addCleanup(setattr, sr, "AUTO_PROMOTE", SHIPPED_AUTO_PROMOTE)
         self.tmp = tempfile.mkdtemp()
         self.state = os.path.join(self.tmp, "ls")
         self.batches = os.path.join(self.tmp, "batches")
@@ -257,6 +264,36 @@ class StrategyELoopTests(Env):
         with open(os.path.join(self.state, "overlay.json")) as handle:
             doc = json.load(handle)
         self.assertEqual(set(doc["filters"]), {"blocked_hours_utc", "blocked_assets", "blocked_regimes", "direction"})
+
+
+class ReportOnlyTests(Env):
+    """Owner decision 2026-12-29: learning reports and recommends; it never applies a filter by itself."""
+
+    def setUp(self):
+        super().setUp()
+        sr.AUTO_PROMOTE = SHIPPED_AUTO_PROMOTE
+
+    def test_shipped_default_is_report_only(self):
+        self.assertIs(SHIPPED_AUTO_PROMOTE, False)
+
+    def test_a_fully_validated_filter_is_only_recommended_never_applied(self):
+        self.put_batch(batch_record(1, "M"))
+        rows = journal(10, 3)
+        self.run_review(rows)
+        more = rows + journal(4, 4, start=T0 + 10 * 86400)
+        out = self.run_review(more)
+        self.run_review(more)                                                   # a second cycle must not duplicate or apply
+        self.assertFalse(os.path.exists(os.path.join(self.state, "overlay.json")))
+        ledger = Ledger(os.path.join(self.state, "ledger.jsonl"))
+        events = [r["payload"]["event"] for r in ledger.records("overlay_event")]
+        self.assertEqual(events.count("promoted"), 0)
+        self.assertEqual(events.count("recommended"), 1)                        # recorded once, for the owner to read
+        rec = next(r["payload"] for r in ledger.records("overlay_event") if r["payload"]["event"] == "recommended")
+        self.assertEqual(rec["filters"]["blocked_hours_utc"], [14])
+        self.assertIn("NOT applied", rec["note"])
+        self.assertIsNone(sr.overlay_state(ledger, "M")["promoted"])
+        self.assertTrue(ledger.verify()[0])
+        self.assertTrue(any(e.get("verdict") == "RECOMMENDED_NOT_APPLIED" for e in out["forward"]), out["forward"])
 
 
 class ExecutedTradeHintTests(unittest.TestCase):

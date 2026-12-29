@@ -44,6 +44,10 @@ MIN_STRATEGY_TRADES = 5        # settled trades of a strategy in a batch before 
 MIN_GROUP = 15                 # observations in a group before it can become a hypothesis
 MIN_TRAIN_SIGNALS = 150
 MAX_HYPOTHESES = 4
+# OWNER DECISION (2026-12-29): the learning system REPORTS ONLY. It may never switch a learned filter on by itself. A candidate
+# that passes backtest and forward test is recorded as a RECOMMENDATION for the owner; it is not promoted, no overlay.json is
+# written, and the scanner keeps the strategy's own rules. Only the owner can change this constant (a code change they approve).
+AUTO_PROMOTE = False
 MIN_TOTAL_RETENTION = 0.4      # an overlay may never remove more than 60% of the strategy's signals
 MIN_REMOVED = 20               # blocked signals needed (out of sample) to judge that the blocked group really loses
 FORWARD_MIN_TRADES = 50
@@ -494,7 +498,15 @@ def forward_cycle(ledger, state_dir, rows, criteria, now):
                 ledger.append("overlay_event", {"event": "rejected", "strategy": strategy, "candidate_id": cid, "forward": fw})
             elif fw["verdict"] == "FORWARD_VALIDATED" and validate_filters(c["filters"]):
                 total = len(apply_filters(allobs, c["filters"])) / max(1, len(allobs))
-                if total >= MIN_TOTAL_RETENTION:
+                if total >= MIN_TOTAL_RETENTION and not AUTO_PROMOTE:
+                    already = any(r["payload"].get("event") == "recommended" and r["payload"].get("candidate_id") == cid
+                                  for r in ledger.records("overlay_event"))
+                    if not already:
+                        ledger.append("overlay_event", {"event": "recommended", "strategy": strategy, "candidate_id": cid,
+                                                        "filters": c["filters"], "forward": fw,
+                                                        "note": "recommended to the owner; NOT applied (report-only mode)"})
+                    events[-1]["verdict"] = "RECOMMENDED_NOT_APPLIED"
+                elif total >= MIN_TOTAL_RETENTION:
                     ledger.append("overlay_event", {"event": "promoted", "strategy": strategy, "candidate_id": cid, "forward": fw})
                     promoted_now = True
         st = overlay_state(ledger, strategy)
