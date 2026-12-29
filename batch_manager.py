@@ -30,6 +30,8 @@ SCHEMA = 1
 HISTORY_KEEP = 60
 STALE_GRACE_SECONDS = 180       # past expiry + this, a result nobody tracked is counted as an (unverified) loss
 
+RECONCILE_WINDOW_SECONDS = 1800  # scanner opt-in: a confirmed order is looked up at the broker this long past expiry before it is written off
+
 SETTLED = ("won", "lost", "draw", "unverified")
 LIVE_STATES = ("reserved", "open")
 
@@ -51,9 +53,11 @@ def _blank_batch(number, ts):
 class BatchManager:
     def __init__(self, local_path, store=None, archive=None, instance_id="local", clock=time.time,
                  stake=BATCH_STAKE, loss_limit=BATCH_LOSS_LIMIT, profit_target=BATCH_PROFIT_TARGET,
-                 max_trades=BATCH_MAX_TRADES, grace_seconds=STALE_GRACE_SECONDS):
+                 max_trades=BATCH_MAX_TRADES, grace_seconds=STALE_GRACE_SECONDS, reconcile_window=0):
         self.path, self.store, self.archive, self.instance = local_path, store, archive, str(instance_id)
         self.clock, self.grace = clock, grace_seconds
+        self.reconcile_window = float(reconcile_window)   # 0 = old behaviour: write off at expiry + grace
+        self.reconciled = []                              # (order_id, net) settled from broker history, for the caller to propagate
         self.stake, self.loss_limit = float(stake), float(loss_limit)
         self.profit_target, self.max_trades = float(profit_target), int(max_trades)
         self.lock = threading.RLock()
@@ -267,21 +271,53 @@ class BatchManager:
             self._settle(t, "unverified", -t["stake"])
             return self._save_locked()
 
-    def _expire_locked(self):
+    def _expire_locked(self, lookup=None):
+        """Settle trades past expiry. A confirmed order (has an order id) is, when reconciliation is on, kept live
+        until `lookup(order_id)` returns the broker's real net result; only after the reconcile window with no
+        answer does it become an unverified loss. Trades the broker never accepted are written off at once."""
         changed = False
         now = self.clock()
         for t in self.current["trades"]:
-            if t["state"] in LIVE_STATES and now > float(t.get("expires_ts", 0)) + self.grace:
-                self._settle(t, "unverified", -t["stake"])
-                changed = True
+            if t["state"] not in LIVE_STATES:
+                continue
+            due = float(t.get("expires_ts", 0)) + self.grace
+            if now <= due:
+                continue
+            if self.reconcile_window > 0 and t.get("order_id"):
+                net = None
+                if lookup is not None:
+                    try:
+                        net = lookup(t["order_id"])
+                    except Exception:
+                        net = None
+                if net is not None:
+                    value = round(float(net), 2)
+                    self._settle(t, "won" if value > 0 else "lost" if value < 0 else "draw", value)
+                    self.reconciled.append((t["order_id"], value))
+                    changed = True
+                    continue
+                if now <= due + self.reconcile_window:
+                    continue          # keep it live (still counted as risk) and ask the broker again next pass
+            self._settle(t, "unverified", -t["stake"])
+            changed = True
         return changed
 
-    def expire_stale(self):
-        """Orders nobody is tracking any more (e.g. before a restart) become unverified losses after expiry."""
+    def expire_stale(self, lookup=None, skip=()):
+        """Orders nobody is tracking any more (e.g. before a restart) are settled from the broker's history when
+        `lookup` can find them; otherwise they become unverified losses. `skip` = order ids a live thread is tracking."""
         with self.lock:
-            if self._expire_locked():
+            skipped = {str(x) for x in skip}
+            wrapped = None if lookup is None else (lambda oid: None if str(oid) in skipped else lookup(oid))
+            if skipped and wrapped is None:
+                wrapped = lambda oid: None
+            if self._expire_locked(wrapped):
                 return self._save_locked()
             return False
+
+    def take_reconciled(self):
+        with self.lock:
+            out, self.reconciled = self.reconciled, []
+            return out
 
     # ------------------------------------------------------------------ batch lifecycle
     def evaluate(self):
