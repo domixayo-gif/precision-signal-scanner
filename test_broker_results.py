@@ -38,7 +38,42 @@ class FakeClient:
         return self.async_result or {}
 
 
+class SilentV2Api:
+    """The live broker's behaviour on 2026-12-30: get-options is answered with a message the pinned client library
+    does not store (get_options_v2_data stays None), while api_game_getoptions is answered and stored."""
+    def __init__(self, rows):
+        self.get_options_v2_data = None
+        self.api_game_getoptions_result = None
+        self._rows = rows
+
+    def get_options_v2(self, limit, instruments):
+        pass
+
+    def get_options(self, limit):
+        self.api_game_getoptions_result = {
+            "name": "api_game_getoptions_result",
+            "msg": {"isSuccessful": True, "statusCode": 200, "message": [],
+                    "result": {"user_balance_id": 1, "closed_options": self._rows}},
+        }
+
+
 class BrokerResultTests(unittest.TestCase):
+    def test_result_found_when_only_api_game_getoptions_answers(self):
+        rows = [
+            {"id": [14584175033], "active": "GBPJPY-op", "amount": 1, "win_amount": 1.87, "win": "win", "option_type": "binary"},
+            {"id": [14584175198], "active": "GBPUSD-op", "amount": 1, "win_amount": 1.9, "win": "win", "option_type": "binary"},
+            {"id": [14584122336], "active": "EURUSD-op", "amount": 1, "win_amount": 0, "win": "loose", "option_type": "binary"},
+        ]
+        client = FakeClient(SilentV2Api(rows))
+        self.assertEqual(get_binary_option_net_profit(client, "14584175033", timeout=2, poll_interval=0.05), 0.87)
+        self.assertEqual(get_binary_option_net_profit(client, "14584175198", timeout=2, poll_interval=0.05), 0.9)
+        self.assertEqual(get_binary_option_net_profit(client, "14584122336", timeout=2, poll_interval=0.05), -1.0)
+
+    def test_unknown_order_still_times_out_instead_of_being_guessed(self):
+        client = FakeClient(SilentV2Api([]))
+        with self.assertRaises(TimeoutError):
+            get_binary_option_net_profit(client, "999", timeout=0.5, poll_interval=0.05)
+
     def test_extracts_net_profit_for_win_loss_and_draw(self):
         rows = [
             dict(WINNING_ORDER),

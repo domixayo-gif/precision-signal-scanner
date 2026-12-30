@@ -1132,10 +1132,12 @@ def _broker_history_lookup(order_id):
     Returns None when the broker is unreachable or does not know the order yet; never guesses."""
     client = IQ
     if client is None or not practice_mode_verified():
+        logging.info("Hand-over lookup for order %s skipped: broker not connected or PRACTICE not verified.", order_id)
         return None
     try:
         return get_binary_option_net_profit(client, order_id, lock=client_api_lock(client), timeout=12)
-    except Exception:
+    except Exception as exc:
+        logging.info("Hand-over lookup: no broker result yet for order %s (%s)", order_id, str(exc)[:120])
         return None
 
 
