@@ -1,0 +1,128 @@
+{
+ "batch": 4,
+ "created_ts": 1798642885.7060928,
+ "invariants": {
+  "batch_loss_limit": 20.0,
+  "batch_max_trades": 100,
+  "batch_profit_target": 30.0,
+  "martingale": false,
+  "practice_only": true,
+  "real_money": false,
+  "stake": 1.0
+ },
+ "net": -7.6,
+ "review_schema_version": 3,
+ "reviews": [
+  {
+   "batch": 4,
+   "batch_trades": {
+    "actual_profit": 10.74,
+    "losses": 26,
+    "n": 69,
+    "wins": 42
+   },
+   "executed": {
+    "breakeven": 0.5464,
+    "draws": 1,
+    "expectancy": 0.1284,
+    "losses": 26,
+    "max_drawdown": 10.7,
+    "n": 69,
+    "net": 8.86,
+    "profit_factor": 1.341,
+    "wilson_high": 0.7239,
+    "wilson_low": 0.4988,
+    "win_rate": 0.6176,
+    "wins": 42
+   },
+   "expiry_minutes": 15,
+   "hypotheses": [],
+   "limitations": [
+    "Journal signals are capped per hour and are not limited by the 3-open/1-per-asset exposure rule.",
+    "Outcomes use the broker expiry-timestamp rule on closed candles; OTC prices are broker-synthetic.",
+    "Forward evidence is later PRACTICE scanner signals with measured outcomes, not extra orders."
+   ],
+   "loss_concentrations": [
+    {
+     "dimension": "hour",
+     "losses": 6,
+     "n": 9,
+     "net_stakes": -4.34,
+     "statistically_clear": false,
+     "value": 16,
+     "wins": 2
+    },
+    {
+     "dimension": "asset",
+     "losses": 3,
+     "n": 3,
+     "net_stakes": -3.0,
+     "statistically_clear": false,
+     "value": "GBPNZD",
+     "wins": 0
+    },
+    {
+     "dimension": "hour",
+     "losses": 4,
+     "n": 6,
+     "net_stakes": -2.34,
+     "statistically_clear": false,
+     "value": 12,
+     "wins": 2
+    },
+    {
+     "dimension": "asset",
+     "losses": 4,
+     "n": 6,
+     "net_stakes": -2.34,
+     "statistically_clear": false,
+     "value": "AUDNZD",
+     "wins": 2
+    },
+    {
+     "dimension": "asset",
+     "losses": 3,
+     "n": 4,
+     "net_stakes": -2.17,
+     "statistically_clear": false,
+     "value": "NZDCAD",
+     "wins": 1
+    },
+    {
+     "dimension": "hour",
+     "losses": 4,
+     "n": 7,
+     "net_stakes": -1.51,
+     "statistically_clear": false,
+     "value": 4,
+     "wins": 3
+    },
+    {
+     "dimension": "asset",
+     "losses": 2,
+     "n": 3,
+     "net_stakes": -1.17,
+     "statistically_clear": false,
+     "value": "EURNZD",
+     "wins": 1
+    },
+    {
+     "dimension": "regime",
+     "losses": 8,
+     "n": 17,
+     "net_stakes": -0.53,
+     "statistically_clear": false,
+     "value": "slow|clean",
+     "wins": 9
+    }
+   ],
+   "note": "only 106 journal signals with outcomes for E at 15m; need 250 before any change can be tested. Strategy unchanged.",
+   "signals_available": 106,
+   "strategy": "E",
+   "verdict": "insufficient_data"
+  }
+ ],
+ "safety": [],
+ "stop_reason": "trade_cap",
+ "verdict": "insufficient_data"
+}
