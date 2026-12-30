@@ -18,4 +18,4 @@ jobs:
         env:
           IQ_EMAIL: ${{ secrets.IQ_EMAIL }}
           IQ_PASSWORD: ${{ secrets.IQ_PASSWORD }}
-        run: python research/diag/history_probe.py 14584175033 14584175198 14582824986 14584172000
+        run: PYTHONPATH=. python research/diag/history_probe.py 14584175033 14584175198 14584122336 14582824986 14584172000
