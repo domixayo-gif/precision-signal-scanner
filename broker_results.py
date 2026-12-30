@@ -56,12 +56,17 @@ def extract_async_order_net_profit(order_data):
 
 
 def _closed_options_from_payload(payload):
+    """Rows from either history reply shape: {"msg": {"closed_options": [...]}} (get-options, which the pinned
+    iqoptionapi never delivers any more) or {"msg": {"result": {"closed_options": [...]}}} (api_game_getoptions)."""
     if not isinstance(payload, dict):
         return []
     msg = payload.get("msg")
     if not isinstance(msg, dict):
         return []
-    rows = msg.get("closed_options", [])
+    rows = msg.get("closed_options")
+    if not isinstance(rows, list):
+        result = msg.get("result")
+        rows = result.get("closed_options") if isinstance(result, dict) else []
     return rows if isinstance(rows, list) else []
 
 
@@ -124,6 +129,12 @@ def get_binary_option_net_profit(client, order_id, lock=None, timeout=35, poll_i
                     # prevents repeatedly inspecting one stale history snapshot.
                     api.get_options_v2_data = None
                     api.get_options_v2(100, "binary,turbo")
+                    # IQ Option answers get-options with a message the pinned client library no longer stores, so
+                    # the line above can stay empty forever. api_game_getoptions is answered and stored (proven
+                    # against the live broker on 2026-12-30), so ask for it too.
+                    if hasattr(api, "get_options"):
+                        api.api_game_getoptions_result = None
+                        api.get_options(100)
                     last_history_error = None
                     next_history_refresh = time.monotonic() + history_refresh_interval
                 except Exception as exc:
@@ -136,10 +147,10 @@ def get_binary_option_net_profit(client, order_id, lock=None, timeout=35, poll_i
             # A new history response may arrive asynchronously after the
             # request. Inspect it every pass, then request another snapshot
             # after the refresh interval if this one does not contain the ID.
-            payload = getattr(api, "get_options_v2_data", None)
-            pnl = extract_net_profit(_closed_options_from_payload(payload), order_id)
-            if pnl is not None:
-                return pnl
+            for attr in ("get_options_v2_data", "api_game_getoptions_result"):
+                pnl = extract_net_profit(_closed_options_from_payload(getattr(api, attr, None)), order_id)
+                if pnl is not None:
+                    return pnl
 
             time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
 
