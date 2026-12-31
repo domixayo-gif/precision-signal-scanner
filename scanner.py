@@ -1,4 +1,4 @@
-import os, time, math, logging, threading, traceback, requests, queue, re
+import os, time, math, logging, threading, traceback, requests, queue, re, calendar
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from iqoptionapi.stable_api import IQ_Option
@@ -52,9 +52,9 @@ ACCOUNT = load_account_config(os.environ)   # PRACTICE unless the owner fully au
 ACCOUNT_MODE, ACCOUNT_LABEL = ACCOUNT.mode, ACCOUNT.label
 STAKE, EXPIRY_MINUTES, CANDLE_SECONDS, LOOKBACK_CANDLES = ACCOUNT.stake, 2, 60, 60
 STATE_BRANCH = os.getenv("STATE_BRANCH", "bot-state")
-def _remote_store(path):
+def _remote_store(path, retry_seconds=0):
     token, repo = os.getenv("GITHUB_TOKEN", ""), os.getenv("GITHUB_REPOSITORY", "")
-    return GitHubFileStore(token, repo, STATE_BRANCH, path) if token and repo else None
+    return GitHubFileStore(token, repo, STATE_BRANCH, path, retry_seconds=retry_seconds) if token and repo else None
 # The daily loss limit is NO LONGER a trading restriction (limit 0 = never blocks). Daily P/L is still recorded for information.
 DAILY = DailyLossTracker(os.path.join(os.getenv("STATE_DIR", "state"), "daily_pnl.json"), 0, store=_remote_store("daily_pnl.json"))
 
@@ -72,7 +72,8 @@ def _archive_batch(number, record):
 
 # Persistent trading batches ($1 stake, -$20 / +$30 / 100 trades). State is shared on the bot-state branch so a restart
 # resumes the SAME batch. If the state cannot be read or saved, orders are refused (fail closed).
-BATCH = BatchManager(os.path.join(os.getenv("STATE_DIR", "state"), "batch_state.json"), store=_remote_store("batch_state.json"),
+BATCH = BatchManager(os.path.join(os.getenv("STATE_DIR", "state"), "batch_state.json"),
+                     store=_remote_store("batch_state.json", retry_seconds=10),
                      archive=_archive_batch, instance_id=f"run-{os.getenv('GITHUB_RUN_ID', 'local')}-{uuid.uuid4().hex[:8]}",
                      reconcile_window=RECONCILE_WINDOW_SECONDS)
 TRACKED_ORDERS = set()   # order ids a live result thread in THIS process is waiting on (never reconciled behind its back)
@@ -148,12 +149,21 @@ TRADE_EXPOSURE = TradeExposureGuard(max_open_trades=MAX_CONCURRENT_TRADES,
                                      expiry_seconds=2 * 60, expiry_grace_seconds=10)
 ORDER_ATTEMPTS = ORDER_ACCEPTED = ORDER_REJECTED = 0
 IN_FLIGHT_ORDER_REQUESTS = 0
-PROCESS_STARTED = LOOP_PROGRESS_AT = time.monotonic()   # keep-alive: when this run began / when the main loop last made progress
+# Keep-alive clocks: start of this run, last main-loop step, last scan step, last time the broker connection was fine.
+PROCESS_STARTED = LOOP_PROGRESS_AT = SCAN_PROGRESS_AT = BROKER_OK_AT = time.monotonic()
 _KEEPALIVE_LAST = [None]
 AUTO_SESSION_GENERATION = 0
 AUTO_STOP_REASON = "Not stopped in this run"
 AUTO_START_REQUESTED = False
 AUTO_STATE_PERSIST_ERROR = ""
+# Saved choices ("strategy", "auto") that GitHub has not returned yet. While one is missing the bot neither scans nor trades:
+# guessing used to mean running strategy B, or sitting with AUTO off, for a whole 6-hour run.
+SETTINGS_PENDING = set()
+SETTINGS_RETRY_SECONDS, BATCH_RETRY_SECONDS, RECONNECT_MAX_SECONDS = 10, 30, 240
+LEARNING_MAX_WAIT_SECONDS = 3600   # the learning review only reports: after an hour the next batch starts without waiting for it
+AUTO_SAVE_LOCK = threading.Lock()  # one writer of the saved AUTO choice at a time
+AUTO_OFF_UNSAVED = False           # a stop that GitHub has not stored yet; repeated until it is, so a restart can never undo it
+_BATCH_PROBLEM_TOLD = False
 SESSION_LEDGER = SessionLedger()
 EMA_TRADE_HISTORY = EmaTradeHistory()
 SESSION_REPORT_LOCK = threading.Lock()
@@ -337,7 +347,7 @@ def connect_iq(timeout=40):
     IQ = result[1]
     balance = result[2]
     logging.info("Connected in %s. Balance %s", ACCOUNT_LABEL, money(balance))
-    telegram_send(f"🟢 IQ OPTION CONNECTED\nAccount: {ACCOUNT_LABEL}\nBalance: {money(balance)}\nSelected strategy: {ACTIVE_STRATEGY} — {STRATEGY_SETTINGS[ACTIVE_STRATEGY]['name']}\nAUTO MODE: {'ON' if AUTO_MODE else 'OFF'}\nFixed stake, no martingale or recovery staking.\nManual scans never place trades.")
+    telegram_send(f"🟢 IQ OPTION CONNECTED\nAccount: {ACCOUNT_LABEL}\nBalance: {money(balance)}\nSelected strategy: {ACTIVE_STRATEGY} — {STRATEGY_SETTINGS[ACTIVE_STRATEGY]['name']}\nAUTO MODE: {'ON' if AUTO_MODE else 'comes on by itself in a moment' if AUTO_START_REQUESTED else 'OFF'}\nFixed stake, no martingale or recovery staking.\nManual scans never place trades.")
 
 def practice_mode_verified(timeout=15):
     client = IQ
@@ -359,6 +369,28 @@ def practice_mode_verified(timeout=15):
         return False
     finally:
         lock.release()
+
+
+def wrong_account_reported(timeout=5):
+    """True only when the broker answers and names a different account type. Busy, reconnecting or no answer is not a wrong account."""
+    client = IQ
+    if client is None:
+        return False
+    lock = client_api_lock(client)
+    if not lock.acquire(timeout=timeout):
+        return False
+    try:
+        mode = str(client.get_balance_mode() or "").upper() if client.check_connect() else ""
+        return bool(mode) and not mode_matches(ACCOUNT_MODE, mode)
+    except Exception:
+        return False
+    finally:
+        lock.release()
+
+
+def account_failure_is_a_safety_stop():
+    """After a failed account check: stop AUTO for good (wrong account, or real money), or just skip this order (no answer on demo)?"""
+    return ACCOUNT_MODE != "PRACTICE" or wrong_account_reported()
 
 
 def ensure_connection():
@@ -644,7 +676,7 @@ def send_signal(signal, manual=False):
     )
 
 def scan_market(manual=False, auto_eligible=False, strategy=None, generation=None, auto_generation=None):
-    global SCAN_IN_PROGRESS, ASSET_CURSOR, LAST_ASSET_COUNT, LAST_SCAN_FINISHED
+    global SCAN_IN_PROGRESS, SCAN_PROGRESS_AT, ASSET_CURSOR, LAST_ASSET_COUNT, LAST_SCAN_FINISHED
     global LAST_SCAN_CANDIDATES, LAST_SCAN_SCANNED, LAST_SCAN_TOTAL, LAST_SCAN_TIMED_OUT
     global LAST_SCAN_ERROR, LAST_REJECTIONS
     strategy = str(strategy or ACTIVE_STRATEGY).upper()
@@ -672,6 +704,7 @@ def scan_market(manual=False, auto_eligible=False, strategy=None, generation=Non
         logging.info("Breakout/retest scan: %d of %d assets; manual=%s auto_eligible=%s",
                      len(batch), total, manual, auto_eligible)
         for index, asset in enumerate(batch, 1):
+            SCAN_PROGRESS_AT = time.monotonic()
             if not RUNNING or strategy != ACTIVE_STRATEGY or generation != STRATEGY_GENERATION:
                 break
             if IQ is None and not ensure_connection():
@@ -829,7 +862,7 @@ def send_indicator_signal(signal, manual=False):
 
 
 def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_generation=None):
-    global SCAN_IN_PROGRESS, ASSET_CURSOR, LAST_ASSET_COUNT, LAST_SCAN_FINISHED, LAST_SCAN_CANDIDATES
+    global SCAN_IN_PROGRESS, SCAN_PROGRESS_AT, ASSET_CURSOR, LAST_ASSET_COUNT, LAST_SCAN_FINISHED, LAST_SCAN_CANDIDATES
     global LAST_SCAN_SCANNED, LAST_SCAN_TOTAL, LAST_SCAN_TIMED_OUT, LAST_SCAN_ERROR, LAST_REJECTIONS
     settings = STRATEGY_SETTINGS[strategy]
     results, rejected = [], {}
@@ -855,6 +888,7 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
         logging.info("%s scan: %d of %d FX assets; manual=%s auto_eligible=%s",
                      strategy, len(batch), total, manual, auto_eligible)
         for index, asset in enumerate(batch, 1):
+            SCAN_PROGRESS_AT = time.monotonic()
             if not RUNNING or strategy != ACTIVE_STRATEGY or generation != STRATEGY_GENERATION:
                 break
             if IQ is None and not ensure_connection():
@@ -986,11 +1020,12 @@ def scan_indicator_market(manual, auto_eligible, strategy, generation, auto_gene
             SCAN_IN_PROGRESS = False
 
 def start_scan(manual=False):
-    global SCAN_IN_PROGRESS, LAST_SCAN_STARTED
+    global SCAN_IN_PROGRESS, LAST_SCAN_STARTED, SCAN_PROGRESS_AT
     with STATE_LOCK:
         if SCAN_IN_PROGRESS:
             return False
         SCAN_IN_PROGRESS = True
+        SCAN_PROGRESS_AT = time.monotonic()
         LAST_SCAN_STARTED = time.time()
         eligible = bool(AUTO_MODE and not manual)
         auto_generation = AUTO_SESSION_GENERATION if eligible else None
@@ -1011,11 +1046,30 @@ def _parse_int_env(name, default):
         return default
 
 
+def recover_batch_state():
+    """Try to read/save the trade record again after a failure. Trading continues only once the complete record is saved."""
+    global _BATCH_PROBLEM_TOLD
+    if not BATCH.recover():
+        logging.error("BATCH STATE still unavailable, no orders are placed: %s", BATCH.error)
+        return False
+    logging.warning("BATCH STATE saved again: batch %d continues.", BATCH.number())
+    if _BATCH_PROBLEM_TOLD:
+        _BATCH_PROBLEM_TOLD = False
+        telegram_send(f"✅ The trade record is saved again. Batch {BATCH.number()} continues with {BATCH.summary()['accepted']}/{BATCH_MAX_TRADES} trades.")
+    return True
+
+
 def _handle_cap_and_target():
     """Batch limits ($20 loss / $30 profit / 100 trades). Stops AUTO (resumably) when a batch must close."""
-    if BATCH.error and AUTO_MODE:
-        set_auto(False, f"Batch state unavailable: {BATCH.error}"[:200])   # a safety stop: persisted OFF, never auto-resumed
-        telegram_send(f"🛑 AUTO OFF (safety): batch state could not be read or saved, so trading is blocked. {BATCH.error[:160]}")
+    global _BATCH_PROBLEM_TOLD
+    if BATCH.error:
+        # Fail closed: BATCH.can_open() refuses every order until the complete record is saved again (see recover_batch_state).
+        if BATCH.fenced and AUTO_MODE:
+            set_auto(False, f"Batch state unavailable: {BATCH.error}"[:200], persist=False)
+            telegram_send("🛑 AUTO OFF in this copy of the bot: another copy is in charge of the trade record.")
+        elif not BATCH.fenced and not _BATCH_PROBLEM_TOLD:
+            _BATCH_PROBLEM_TOLD = True
+            telegram_send(f"⏸️ NO NEW TRADES for now: GitHub did not read or save the trade record. I keep trying and carry on by myself when it works again.\n{BATCH.error[:160]}")
         return
     reason = BATCH.evaluate()
     if not reason:
@@ -1156,6 +1210,14 @@ def _propagate_reconciled():
             logging.exception("Could not update secondary ledgers for reconciled order %s.", order_id)
 
 
+def _utc_seconds(stamp):
+    """Seconds since 1970 for a saved "...Z" time; now when it cannot be read (so nothing is ever skipped on a guess)."""
+    try:
+        return calendar.timegm(time.strptime(str(stamp), "%Y-%m-%dT%H:%M:%SZ"))
+    except ValueError:
+        return time.time()
+
+
 def batch_housekeeping():
     """Called from the main loop: settle stale orders, close finished batches, report, start the next batch."""
     global OVERLAY      # the learned filter loaded for the next batch must replace the module-level one
@@ -1180,7 +1242,8 @@ def batch_housekeeping():
                 # Never roll into another batch until the previous batch's complete learning
                 # workflow has finished and its resulting filter is loaded into memory.
                 learning_status = BATCH.learning_status_of(BATCH.number())
-                if learning_status != "reviewed":
+                late = learning_status != "reviewed"
+                if late and time.time() - _utc_seconds(BATCH.current["ended_at"]) < LEARNING_MAX_WAIT_SECONDS:
                     logging.info("BATCH %d remains closed: waiting for completed learning review (status=%s).",
                                  BATCH.number(), learning_status)
                 else:
@@ -1189,11 +1252,11 @@ def batch_housekeeping():
                         raise RuntimeError("Cannot start next batch: learning overlay store is unavailable")
                     overlay_data = store.load()  # synchronous: no race with the next batch's first scan
                     OVERLAY = strategy_overlay.parse_overlay(overlay_data, ACTIVE_STRATEGY)
-                    number = BATCH.begin_next()
+                    number = BATCH.begin_next(without_review=late)
                     if number:
                         logging.warning("BATCH %d STARTED automatically after batch %d learning completed; overlay=%s.",
                                         number, number - 1, OVERLAY["version"] if OVERLAY else "unchanged")
-                        telegram_send(f"📦 BATCH {number} STARTED — previous batch learning completed; fixed {money(BATCH_STAKE)} stake, stop at -{money(BATCH_LOSS_LIMIT)} / +{money(BATCH_PROFIT_TARGET)} / {BATCH_MAX_TRADES} trades.")
+                        telegram_send(f"📦 BATCH {number} STARTED — previous batch learning {'report is late and will follow' if late else 'completed'}; fixed {money(BATCH_STAKE)} stake, stop at -{money(BATCH_LOSS_LIMIT)} / +{money(BATCH_PROFIT_TARGET)} / {BATCH_MAX_TRADES} trades.")
 
     except Exception:
         logging.exception("Batch housekeeping failed; trading stays blocked until the next successful pass.")
@@ -1420,8 +1483,13 @@ def execute_signal(signal):
         _handle_cap_and_target()
         return False
     if not practice_mode_verified():
-        set_auto(False, "PRACTICE mode could not be verified")
-        telegram_send("🛑 AUTO STOPPED: PRACTICE mode could not be verified.")
+        if account_failure_is_a_safety_stop():
+            set_auto(False, "PRACTICE mode could not be verified")
+            telegram_send("🛑 AUTO STOPPED: PRACTICE mode could not be verified.")
+            return False
+        LAST_ORDER_STATUS = f"SKIPPED — {display_asset(signal.get('asset', ''))}: IQ Option did not confirm the demo account in time"
+        logging.warning("Order skipped for %s: the demo account could not be confirmed just now. AUTO stays on.", signal.get("asset"))
+        telegram_send(f"⚪ TRADE SKIPPED — NOT SENT TO BROKER\n{display_asset(signal.get('asset', ''))}\nIQ Option did not confirm the demo account in time. AUTO stays ON.")
         return False
     if strategy != ACTIVE_STRATEGY or generation != STRATEGY_GENERATION:
         logging.info("Skipping signal from inactive strategy/generation: %s/%s", strategy, generation)
@@ -1452,9 +1520,14 @@ def execute_signal(signal):
             return False
     client = IQ
     try:
-        available_balance = safe_float(client.get_balance(), 0.0)
+        available_balance = safe_float(client.get_balance(), None)
     except Exception:
-        available_balance = 0.0
+        available_balance = None
+    if available_balance is None:      # no answer is not "no money": skip this order only
+        LAST_ORDER_STATUS = f"SKIPPED — {display_asset(asset)}: IQ Option did not show the balance in time"
+        logging.warning("Order skipped for %s: the balance could not be read just now. AUTO stays on.", asset)
+        telegram_send(f"⚪ TRADE SKIPPED — NOT SENT TO BROKER\n{display_asset(asset)}\nIQ Option did not show the balance in time. AUTO stays ON.")
+        return False
     if available_balance < order_stake:
         set_auto(False, "Insufficient PRACTICE balance")
         telegram_send("🛑 AUTO OFF: insufficient PRACTICE balance for the fixed stake; no order placed.")
@@ -1475,11 +1548,16 @@ def execute_signal(signal):
         return False
     # Mark this candle before sending the request, so a timed-out request is never retried for the same candle.
     LAST_SIGNAL_BY_ASSET[signal_key] = str(candle_time)
+    if time.time() - candle_time > max_age:      # saving the reservation was slow: never enter late
+        BATCH.release(batch_key, "signal too old after a slow save")
+        logging.warning("Skipping %s %s: the signal got too old while the trade record was being saved.", strategy, asset)
+        return False
     result_queue = queue.Queue(maxsize=1)
     def worker():
         try:
             if not practice_mode_verified():
-                result_queue.put(("safety", "PRACTICE verification failed"))
+                result_queue.put(("safety", "PRACTICE verification failed") if account_failure_is_a_safety_stop()
+                                 else ("unavailable", "IQ Option did not confirm the demo account in time"))
                 return
             # Never hold STATE_LOCK across a broker call: a hung request must not freeze the bot.
             def _still_wanted():
@@ -1605,7 +1683,7 @@ def execute_signal(signal):
 def set_auto(enabled, reason="", persist=True, resumable=False):
     """Turn AUTO on/off. Every stop except a temporary connection drop (resumable=True)
     clears the saved "AUTO wanted" flag, so a safety stop is never undone automatically."""
-    global AUTO_MODE, AUTO_SESSION_GENERATION, AUTO_STOP_REASON, AUTO_START_REQUESTED
+    global AUTO_MODE, AUTO_SESSION_GENERATION, AUTO_STOP_REASON, AUTO_START_REQUESTED, AUTO_OFF_UNSAVED
     enabled = bool(enabled)
     if enabled and ACCOUNT_MODE != "PRACTICE":
         persist = False  # REAL mode is never auto-resumed after a restart
@@ -1629,9 +1707,13 @@ def set_auto(enabled, reason="", persist=True, resumable=False):
     if not enabled and not resumable:
         AUTO_START_REQUESTED = False  # even if saving below fails or persist=False
     if persist:
-        saved = persist_auto_mode(enabled)
-        if saved:
-            AUTO_START_REQUESTED = enabled
+        SETTINGS_PENDING.discard("auto")
+        with AUTO_SAVE_LOCK:
+            saved = persist_auto_mode(enabled)
+            AUTO_OFF_UNSAVED = not enabled and not saved      # the main loop repeats it until it is stored
+        if saved or not enabled:
+            with STATE_LOCK:
+                AUTO_START_REQUESTED = enabled
         elif enabled:
             with STATE_LOCK:
                 AUTO_MODE = False
@@ -1643,6 +1725,33 @@ def set_auto(enabled, reason="", persist=True, resumable=False):
                  AUTO_SESSION_GENERATION)
     if transitioned_off:
         send_session_report_if_ready()
+    return True
+
+
+def retry_unsaved_stop():
+    """A stop GitHub could not store is stored again later, so the next run can never undo it. True when nothing is left to store."""
+    global AUTO_OFF_UNSAVED
+    with AUTO_SAVE_LOCK:
+        if AUTO_OFF_UNSAVED and persist_auto_mode(False):
+            AUTO_OFF_UNSAVED = False
+            logging.warning("The AUTO stop is now saved for future restarts.")
+        return not AUTO_OFF_UNSAVED
+
+
+def auto_on_when_ready(reason, when):
+    """START AUTO that cannot start this second: save the owner's wish; the main loop starts AUTO by itself as soon as it can."""
+    global AUTO_START_REQUESTED, AUTO_OFF_UNSAVED
+    with AUTO_SAVE_LOCK:
+        saved = persist_auto_mode(True)
+        if saved:
+            AUTO_OFF_UNSAVED = False
+    if not saved:
+        telegram_send("⚠️ START AUTO could not be saved. Please send it again in a minute.")
+        return False
+    SETTINGS_PENDING.discard("auto")
+    with STATE_LOCK:
+        AUTO_START_REQUESTED = True
+    telegram_send(f"⏳ START AUTO saved. {reason}. AUTO comes on by itself {when}; you do not need to send it again.")
     return True
 
 
@@ -1756,19 +1865,27 @@ def _persist_auto_mode_github(enabled):
     return False
 
 
+def load_saved_settings():
+    """Read the saved strategy and AUTO choice. Returns True once both are known."""
+    for name, loader in (("strategy", load_active_strategy), ("auto", load_auto_mode)):
+        if name in SETTINGS_PENDING and loader():
+            SETTINGS_PENDING.discard(name)
+    return not SETTINGS_PENDING
+
+
 def load_auto_mode():
-    """Load the last explicit Telegram START/STOP preference."""
+    """Load the last explicit Telegram START/STOP preference. Returns False when it could not be read (try again)."""
     global AUTO_START_REQUESTED, AUTO_STATE_PERSIST_ERROR
     local = _read_local_auto()
     if not (GITHUB_TOKEN and GITHUB_REPOSITORY):
         AUTO_START_REQUESTED = bool(local)
         if local is None:
             logging.warning("No saved AUTO preference; AUTO stays OFF until START AUTO is sent.")
-        return
+        return True
     if local is False:
         AUTO_START_REQUESTED = False   # a local OFF (e.g. a safety stop) always wins
         logging.warning("Local state says AUTO is OFF; not resuming.")
-        return
+        return True
     url = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/contents/auto_mode.json"
     headers = {"Authorization": f"Bearer {GITHUB_TOKEN}", "Accept": "application/vnd.github+json"}
     try:
@@ -1776,34 +1893,43 @@ def load_auto_mode():
         if response.status_code == 404:
             AUTO_START_REQUESTED = False
             logging.warning("No saved AUTO preference; AUTO remains OFF until START AUTO is sent.")
-            return
+            return True
         response.raise_for_status()
         raw = base64.b64decode(response.json().get("content", "")).decode()
-        AUTO_START_REQUESTED = bool(json.loads(raw).get("auto_enabled", False))
+        wanted = bool(json.loads(raw).get("auto_enabled", False))
+        with STATE_LOCK:
+            now_local = _read_local_auto()
+            AUTO_START_REQUESTED = wanted if now_local == local else bool(now_local)   # START/STOP AUTO sent meanwhile wins
+        AUTO_STATE_PERSIST_ERROR = ""
         logging.info("Loaded persistent AUTO preference: %s", "ON" if AUTO_START_REQUESTED else "OFF")
+        return True
     except Exception as exc:
         AUTO_START_REQUESTED = False
         AUTO_STATE_PERSIST_ERROR = f"Could not load AUTO preference; AUTO safely remains OFF: {exc}"
         logging.error(AUTO_STATE_PERSIST_ERROR)
+        return False
 
 
 def load_active_strategy():
+    """Load the saved strategy. Returns False when it could not be read (try again), so the bot never trades a guessed strategy."""
     global ACTIVE_STRATEGY
     if not (GITHUB_TOKEN and GITHUB_REPOSITORY):
-        return
+        return True
     url = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/contents/active_strategy.json"
     headers = {"Authorization": f"Bearer {GITHUB_TOKEN}", "Accept": "application/vnd.github+json"}
     try:
         response = requests.get(url, headers=headers, params={"ref": GITHUB_REF_NAME}, timeout=8)
         if response.status_code == 404:
-            return
+            return True
         response.raise_for_status()
         raw = base64.b64decode(response.json().get("content", "")).decode()
         selected = str(json.loads(raw).get("strategy", "B")).upper()
         if selected in STRATEGY_SETTINGS:
             ACTIVE_STRATEGY = selected
+        return True
     except Exception as exc:
-        logging.warning("Could not load saved strategy selection; defaulting to B: %s", exc)
+        logging.warning("Could not load the saved strategy selection: %s", exc)
+        return False
 
 
 def select_strategy(strategy):
@@ -1811,8 +1937,19 @@ def select_strategy(strategy):
     strategy = str(strategy).upper()
     if strategy not in STRATEGY_SETTINGS:
         return False
+    if "strategy" in SETTINGS_PENDING:
+        telegram_send("⏳ I am still reading your saved settings. Nothing was changed. Please tap again in a minute.")
+        return False
+    if strategy == ACTIVE_STRATEGY:
+        # Tapping the strategy that is already running changes nothing, so it must not switch AUTO off.
+        telegram_send(f"✅ ALREADY SELECTED\n{strategy_label(strategy)}\nAUTO MODE: {'ON' if AUTO_MODE else 'OFF'} (not changed)"
+                      + ("" if AUTO_MODE else "\nSend START AUTO when ready."))
+        logging.info("Strategy %s is already selected; nothing changed.", strategy)
+        return True
+    # set_auto saves to GitHub and may send the session report, so it must run WITHOUT STATE_LOCK: the main loop holds
+    # SESSION_REPORT_LOCK while it waits for STATE_LOCK, and holding both the other way round froze the bot (30 Dec 2026).
+    set_auto(False, "Strategy changed; AUTO must be restarted manually")
     with STATE_LOCK:
-        set_auto(False, "Strategy changed; AUTO must be restarted manually")
         ACTIVE_STRATEGY = strategy
         STRATEGY_GENERATION += 1
         MANUAL_SCAN_REQUESTED = False
@@ -1905,25 +2042,33 @@ def process_telegram_update(update):
     if command in ("/START", "START AUTO"):
         if not AUTO_TRADING_ALLOWED:
             telegram_send("AUTO is disabled in this scanner.")
+        elif "strategy" in SETTINGS_PENDING:
+            telegram_send("⏳ I am still reading your saved settings. Please send START AUTO again in a minute.")
         elif not ensure_connection():
-            set_auto(False, "Connection or PRACTICE verification failed")
-            telegram_send("AUTO refused: connection or PRACTICE verification failed. Check STATUS; AUTO remains OFF.")
+            if account_failure_is_a_safety_stop():
+                set_auto(False, "Connection or PRACTICE verification failed")
+                telegram_send("AUTO refused: connection or PRACTICE verification failed. Check STATUS; AUTO remains OFF.")
+            else:
+                auto_on_when_ready("IQ Option is not answering right now", "as soon as your demo account is confirmed")
         else:
             if ACCOUNT.is_real and not AUTO_MODE:
                 code = LIVE_ARMING.request()
                 telegram_send(f"⚠️ REAL-MONEY MODE\nThis scanner is configured for a REAL account (stake {money(STAKE)}, max {money(ACCOUNT.max_stake)}, daily loss limit {money(ACCOUNT.daily_loss_limit)}).\nTo start placing REAL orders send exactly:\nCONFIRM LIVE {code}\n(valid 2 minutes, single use). Anything else keeps AUTO OFF.")
                 return
             if not AUTO_MODE:
-                if BATCH.error or BATCH.fenced:
+                if BATCH.fenced:
                     telegram_send(f"AUTO refused: batch state is unavailable ({BATCH.error[:160]}). Trading stays blocked until it is healthy.")
                     return
+                if BATCH.error:
+                    auto_on_when_ready("GitHub is not saving the trade record right now", "as soon as the record is saved again")
+                    return
                 if BATCH.status() == "closing":
-                    telegram_send(f"⏳ Batch {BATCH.number()} is still settling its open trades. Send START AUTO again after its report.")
+                    auto_on_when_ready(f"Batch {BATCH.number()} is still settling its open trades", "when the next batch starts")
                     return
                 if BATCH.status() == "closed":
                     learning_status = BATCH.learning_status_of(BATCH.number())
                     if learning_status != "reviewed":
-                        telegram_send(f"⏳ Batch {BATCH.number()} is closed. The learning review must finish before the next batch can start (status: {learning_status}).")
+                        auto_on_when_ready(f"Batch {BATCH.number()} is finished and its report is being written", "when the next batch starts, within about an hour")
                         return
                     store = _remote_store("learning/overlay.json")
                     if store is None:
@@ -1938,7 +2083,7 @@ def process_telegram_update(update):
                         telegram_send("⏳ The previous batch is not ready to advance. Check its report, archive and learning status.")
                         return
                 if not set_auto(True, "Manual START AUTO command"):
-                    telegram_send("⏳ Previous AUTO session is still waiting for its broker result/report. Please wait before starting another session.")
+                    auto_on_when_ready("The trades that are still open have to finish first", "right after them")
                     return
                 load_overlay()
             telegram_send(f"🟢 AUTO MODE ON — BATCH {BATCH.number()}\nSelected strategy: {strategy_label()}\nPRACTICE verified. Fixed {money(BATCH_STAKE)} stake; stakes never change after losses (no martingale).\nBatch stops at -{money(BATCH_LOSS_LIMIT)} loss, +{money(BATCH_PROFIT_TARGET)} profit or {BATCH_MAX_TRADES} accepted trades, then the next numbered batch starts automatically while AUTO stays on. A restart resumes the same batch.\nMax concurrent open trades: {MAX_CONCURRENT_TRADES}; one open trade per asset.")
@@ -1978,9 +2123,35 @@ def process_telegram_update(update):
     elif command in ("STATUS", "/STATUS"):
         telegram_send(status_message())
     elif command in ("/HELP", "HELP"):
-        telegram_send("Strategy buttons: B — Breakout & Retest; M — Momentum 10; E — Bollinger+RSI reversion (UNPROVEN TEST, regular pairs); F — Precision Fusion X strict confluence\nSTART AUTO — enable PRACTICE trades for the selected strategy\nSTOP AUTO — stop new orders\nSCAN MARKET — report-only scan\nREGULAR PAIRS / OTC PAIRS / BOTH MARKETS — choose market\nSTATUS — scanner status\nSwitching strategy always turns AUTO OFF. One strategy can trade at a time. A broker-confirmed session P/L report is sent when AUTO ends.")
+        telegram_send("Strategy buttons: B — Breakout & Retest; M — Momentum 10; E — Bollinger+RSI reversion (UNPROVEN TEST, regular pairs); F — Precision Fusion X strict confluence\nSTART AUTO — enable PRACTICE trades for the selected strategy\nSTOP AUTO — stop new orders\nSCAN MARKET — report-only scan\nREGULAR PAIRS / OTC PAIRS / BOTH MARKETS — choose market\nSTATUS — scanner status\nSwitching to a different strategy turns AUTO OFF; tapping the one already running changes nothing. One strategy can trade at a time. A broker-confirmed session P/L report is sent when AUTO ends.")
     else:
         telegram_send("Unknown command. Use B, M, E, F, START AUTO, STOP AUTO, SCAN MARKET, REGULAR PAIRS, OTC PAIRS, BOTH MARKETS, STATUS, or /HELP.")
+
+
+OLD_COMMAND_SECONDS = 3600
+
+
+def _run_command(update):
+    try:
+        process_telegram_update(update)
+    except Exception:
+        logging.exception("Telegram command handler failed")
+        telegram_send("⚠️ Command error. Check the GitHub Actions log.")
+
+
+def run_waiting_commands(updates, now=None):
+    """Commands sent while the bot was restarting used to be thrown away. They now run once, in order: everything from the
+    last hour, and a STOP AUTO however old it is (missing a stop is never acceptable)."""
+    now, skipped = time.time() if now is None else now, 0
+    for update in updates:
+        message = update.get("message") or update.get("callback_query", {}).get("message") or {}
+        text = str(message.get("text") or "").strip().upper()
+        if now - safe_float(message.get("date"), 0.0) <= OLD_COMMAND_SECONDS or text in ("/STOP", "STOP AUTO"):
+            _run_command(update)
+        elif text and str(message.get("chat", {}).get("id", "")) == str(TELEGRAM_CHAT_ID):
+            skipped += 1
+    if skipped:
+        telegram_send(f"ℹ️ I was not running for a while. {skipped} old command(s) were not carried out; please send them again if you still want them.")
 
 
 def telegram_listener():
@@ -1989,17 +2160,17 @@ def telegram_listener():
         logging.warning("TELEGRAM_TOKEN missing; Telegram listener disabled.")
         return
     base = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
-    # Skip old queued Telegram commands on startup; only process new messages.
-    try:
-        response = requests.get(base + "/getUpdates", params={"timeout":0}, timeout=5)
-        data = response.json()
-        if data.get("ok") and data.get("result"):
-            TELEGRAM_OFFSET = max(int(item.get("update_id", 0)) for item in data["result"]) + 1
-        elif TELEGRAM_OFFSET is None:
-            TELEGRAM_OFFSET = 0
-    except Exception:
-        if TELEGRAM_OFFSET is None:
-            TELEGRAM_OFFSET = 0
+    if TELEGRAM_OFFSET is None:      # start of this run (not a restarted listener thread): commands sent meanwhile are waiting
+        TELEGRAM_OFFSET = 0
+        try:
+            waiting = requests.get(base + "/getUpdates", params={"timeout":0}, timeout=5).json().get("result") or []
+            if waiting:
+                TELEGRAM_OFFSET = max(int(item.get("update_id", 0)) for item in waiting) + 1
+                # Confirm them to Telegram BEFORE running them, so no command can ever run twice.
+                requests.get(base + "/getUpdates", params={"offset":TELEGRAM_OFFSET, "timeout":0}, timeout=5)
+                run_waiting_commands(waiting)
+        except Exception as exc:
+            logging.warning("Could not read the commands that were waiting at start: %s", type(exc).__name__)
     while RUNNING:
         try:
             response = requests.get(base + "/getUpdates", params={"offset":TELEGRAM_OFFSET, "timeout":20},
@@ -2011,11 +2182,7 @@ def telegram_listener():
                 continue
             for update in data.get("result", []):
                 TELEGRAM_OFFSET = int(update.get("update_id", 0)) + 1
-                try:
-                    process_telegram_update(update)
-                except Exception:
-                    logging.exception("Telegram command handler failed")
-                    telegram_send("⚠️ Command error. Check the GitHub Actions log.")
+                _run_command(update)
         except Exception as exc:
             logging.warning("Telegram listener error: %s", exc)
             time.sleep(5)
@@ -2088,21 +2255,34 @@ def load_remote_journal():
 
 
 def keepalive_tick():
-    """Ask GitHub for a replacement scanner run when this one is about to hit the 6-hour limit or has stopped making progress."""
+    """Ask GitHub for a replacement run when this one nears the 6-hour limit, is frozen, or has had no broker connection for long."""
     now = time.monotonic()
     since_last = None if _KEEPALIVE_LAST[0] is None else now - _KEEPALIVE_LAST[0]
-    action = keepalive.decide(now - PROCESS_STARTED, now - LOOP_PROGRESS_AT, IN_FLIGHT_ORDER_REQUESTS, since_last)
+    silent = max(now - LOOP_PROGRESS_AT, now - SCAN_PROGRESS_AT if SCAN_IN_PROGRESS else 0)
+    action = keepalive.decide(now - PROCESS_STARTED, silent, IN_FLIGHT_ORDER_REQUESTS, since_last, now - BROKER_OK_AT)
     if not action:
         return None
-    _KEEPALIVE_LAST[0] = now
     ok = keepalive.dispatch_next_run(GITHUB_REPOSITORY, GITHUB_TOKEN, GITHUB_REF_NAME)
+    _KEEPALIVE_LAST[0] = now if ok else now - keepalive.MIN_REDISPATCH_S + 30      # refused or no answer: ask again in 30 s
     logging.warning("KEEPALIVE: %s -> replacement scanner run %s", action, "REQUESTED" if ok else "could not be requested (will retry)")
     return action, ok
 
 
+def pause(seconds):
+    """A planned wait. It keeps marking progress, so waiting for the broker is never mistaken for a freeze."""
+    global LOOP_PROGRESS_AT
+    until = time.monotonic() + seconds
+    while RUNNING:
+        LOOP_PROGRESS_AT = time.monotonic()
+        left = until - LOOP_PROGRESS_AT
+        if left <= 0:
+            return
+        time.sleep(min(left, 5))
+
+
 def keepalive_loop():
     while True:
-        time.sleep(30)
+        time.sleep(15)
         try:
             keepalive_tick()
         except Exception as exc:
@@ -2127,12 +2307,20 @@ def heartbeat():
 
 
 def main():
-    global RUNNING, MANUAL_SCAN_REQUESTED
-    load_active_strategy()
-    load_auto_mode()
+    global RUNNING, MANUAL_SCAN_REQUESTED, BROKER_OK_AT
+    SETTINGS_PENDING.update(("strategy", "auto"))
+    for delay in (0, 2, 5):
+        time.sleep(delay)
+        if load_saved_settings():
+            break
     load_remote_journal()
-    startup_auto_note = "AUTO will resume automatically after PRACTICE verification." if AUTO_START_REQUESTED else "AUTO is OFF; send START AUTO to enable PRACTICE execution."
-    telegram_send(f"🚀 IQ OPTION SCANNER STARTING\nSelected strategy: {strategy_label()}\nPRACTICE-only scanner is connecting. {startup_auto_note}\nSend STOP AUTO at any time to stop trading persistently.\nChoose B, M, E, or F at any time; switching turns AUTO OFF.\nManual SCAN MARKET sends signals only and never places trades.\nMax open exposure: 3 trades total, 1 per pair. A broker-confirmed session P/L report is sent when AUTO ends.")
+    if SETTINGS_PENDING:
+        startup_auto_note = "GitHub is not answering yet, so I cannot read your saved strategy and AUTO choice. I keep trying, and I will not scan or trade until I have them."
+    elif AUTO_START_REQUESTED:
+        startup_auto_note = "AUTO will resume automatically after PRACTICE verification."
+    else:
+        startup_auto_note = "AUTO is OFF; send START AUTO to enable PRACTICE execution."
+    telegram_send(f"🚀 IQ OPTION SCANNER STARTING\nSelected strategy: {'not known yet' if 'strategy' in SETTINGS_PENDING else strategy_label()}\nPRACTICE-only scanner is connecting. {startup_auto_note}\nSend STOP AUTO at any time to stop trading persistently.\nSwitching to a different strategy (B, M, E or F) turns AUTO OFF.\nManual SCAN MARKET sends signals only and never places trades.\nMax open exposure: 3 trades total, 1 per pair. A broker-confirmed session P/L report is sent when AUTO ends.")
     if BATCH.error:
         logging.error("BATCH STATE: %s. New orders are blocked until it can be read and saved.", BATCH.error)
     s0 = BATCH.summary()
@@ -2152,6 +2340,7 @@ def main():
     listener.start()
     connect_failures = 0
     consecutive_errors = 0
+    settings_tried = batch_tried = stop_tried = time.monotonic()
     if GITHUB_TOKEN and GITHUB_REPOSITORY:
         threading.Thread(target=keepalive_loop, daemon=True, name="keepalive").start()
     global LOOP_PROGRESS_AT
@@ -2162,24 +2351,45 @@ def main():
                 logging.error("Telegram listener thread died; restarting it.")
                 listener = threading.Thread(target=telegram_listener, daemon=True, name="telegram-listener")
                 listener.start()
+            if SETTINGS_PENDING:
+                if time.monotonic() - settings_tried >= SETTINGS_RETRY_SECONDS:
+                    settings_tried = time.monotonic()
+                    if load_saved_settings():
+                        load_overlay()
+                        telegram_send(f"✅ Saved settings loaded.\nSelected strategy: {strategy_label()}\nAUTO: {'comes on by itself now' if AUTO_START_REQUESTED or AUTO_MODE else 'OFF (send START AUTO)'}")
+                if SETTINGS_PENDING:
+                    time.sleep(1)
+                    continue
+            if BATCH.error and not BATCH.fenced and time.monotonic() - batch_tried >= BATCH_RETRY_SECONDS:
+                batch_tried = time.monotonic()
+                recover_batch_state()
+            if AUTO_OFF_UNSAVED and time.monotonic() - stop_tried >= BATCH_RETRY_SECONDS:
+                stop_tried = time.monotonic()
+                retry_unsaved_stop()
             if IQ is None and not ensure_connection():
                 connect_failures += 1
-                wait = reconnect_delay(connect_failures - 1, base=RECONNECT_SECONDS)
+                wait = reconnect_delay(connect_failures - 1, base=RECONNECT_SECONDS, cap=RECONNECT_MAX_SECONDS)
                 logging.error("BROKER RECONNECT FAILED (attempt %d); retrying in %ds.", connect_failures, wait)
-                if AUTO_MODE:
+                if AUTO_MODE and ACCOUNT_MODE != "PRACTICE":
                     set_auto(False, "Connection lost", persist=False, resumable=True)
                     telegram_send("⚠️ AUTO MODE OFF: connection lost; reconnecting.")
+                elif connect_failures == 1:
+                    # Demo: AUTO stays as it is. Nothing can trade without a connection, and every order checks the demo account first.
+                    telegram_send("⚠️ No connection to IQ Option. I keep reconnecting and carry on by myself; no trade is possible until then.")
                 heartbeat()
-                time.sleep(wait)
+                pause(wait)
                 continue
+            BROKER_OK_AT = time.monotonic()
             if connect_failures:
                 logging.info("BROKER RECONNECTED after %d failed attempt(s).", connect_failures)
                 connect_failures = 0
             batch_housekeeping()
+            LOOP_PROGRESS_AT = time.monotonic()
             if (AUTO_START_REQUESTED and not AUTO_MODE and AUTO_TRADING_ALLOWED and ACCOUNT_MODE == "PRACTICE"
                     and BATCH.status() == "running" and not BATCH.error and not BATCH.fenced
                     and not STRATEGY_SETTINGS.get(ACTIVE_STRATEGY, {}).get("signal_only")
-                    and BATCH.can_open()[0]):
+                    and BATCH.can_open()[0]
+                    and (SESSION_LEDGER.report_sent or not SESSION_LEDGER.ended)):      # the last session's open trades are settled
                 if practice_mode_verified():
                     if set_auto(True, "Restored saved AUTO preference (same batch continues)", persist=False):
                         telegram_send(f"🟢 AUTO MODE RESUMED\nSelected strategy: {strategy_label()}\nPRACTICE account verified. Your saved START AUTO setting was restored after restart.")
@@ -2192,6 +2402,7 @@ def main():
                     break
                 if AUTO_MODE:
                     execute_signal(fresh_signal)
+                    LOOP_PROGRESS_AT = time.monotonic()      # slow is not frozen: each finished step counts as progress
                 send_session_report_if_ready()
             send_session_report_if_ready()
             while True:
@@ -2232,7 +2443,9 @@ def main():
             logging.exception("MAIN LOOP ERROR #%d: %s", consecutive_errors, exc)
             if consecutive_errors >= 20:
                 logging.critical("20 consecutive main-loop errors; exiting so the supervisor restarts a clean process.")
-                set_auto(False, "Repeated internal errors")
+                if ACCOUNT_MODE != "PRACTICE":
+                    set_auto(False, "Repeated internal errors")
+                telegram_send("⚠️ The bot had repeated internal errors, so it is restarting itself. The same batch and AUTO setting continue.")
                 raise SystemExit(1)
             time.sleep(2)
     set_auto(False, "Scanner stopped", persist=False)

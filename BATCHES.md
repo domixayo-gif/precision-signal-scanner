@@ -15,11 +15,11 @@ These are constants in code, not environment variables. The learning system cann
 
 ## Life of a batch
 1. `START AUTO` (or a restart with AUTO wanted) resumes the **current** batch. A restart never creates a new batch or resets its count, P/L or history.
-2. Before every order the scanner **reserves** it in the batch and saves the batch (local file + `bot-state` branch). If the state cannot be read or saved, or another scanner instance owns it, no order is sent (fail closed). A reservation also counts against the cap and the loss room, so a lost reply can never leave an untracked trade.
+2. Before every order the scanner **reserves** it in the batch and saves the batch (local file + `bot-state` branch). If the state cannot be read or saved, no order is sent (fail closed); the scanner tries again every 30 seconds and continues the same batch once the complete record is saved. If another scanner instance owns it, this one never trades again. A reservation also counts against the cap and the loss room, so a lost reply can never leave an untracked trade.
 3. Results are recorded from the broker. Unknown results/acceptances are counted as full losses.
 4. When a limit is reached the batch is `closing`: no new orders, AUTO goes off **without** clearing the AUTO wish, and the scanner waits for open trades to settle (orders nobody can track become unverified losses after expiry + 3 min).
 5. The batch is closed, archived to `bot-state/batches/batch-NNNN.json`, and the report is sent (batch number, accepted trades, wins/losses, P/L, stop reason, learning status).
-6. If AUTO is still wanted and every safety check passes, **batch N+1 starts automatically**. After a manual STOP AUTO or any safety stop it does not.
+6. If AUTO is still wanted and every safety check passes, **batch N+1 starts automatically** once the learning review is finished, or after an hour if the review is late (it is only a report and still follows). After a manual STOP AUTO or any safety stop it does not.
 
 State files on `bot-state`: `batch_state.json` (live), `batches/batch-NNNN.json` (closed batches), `learning/` (ledger, reviews, overlay).
 

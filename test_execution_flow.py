@@ -187,6 +187,69 @@ class ExecutionFlowTests(unittest.TestCase):
             self.assertFalse(scanner.execute_signal(signal("EURUSD")))
         self.assertEqual(client.calls, [])
 
+    def _broker_says(self, connected, mode):
+        client = FakeClient(); scanner.IQ = client
+        client.check_connect, client.get_balance_mode = (lambda: connected), (lambda: mode)
+        scanner.practice_mode_verified = self._real_practice_mode_verified
+        return client
+
+    def test_a_wrong_account_stops_auto_for_good(self):
+        for mode in ("REAL", "TOURNAMENT"):
+            scanner.AUTO_MODE = True
+            client = self._broker_says(True, mode)
+            self.assertFalse(scanner.execute_signal(signal("EURUSD")))
+            self.assertEqual(client.calls, [])
+            self.assertFalse(scanner.AUTO_MODE, mode)
+            self.assertIn("AUTO STOPPED", self.sent[-1])
+
+    def test_no_answer_about_the_account_skips_the_order_but_not_auto(self):
+        for connected, mode in ((False, "PRACTICE"), (True, None), (True, "")):
+            scanner.AUTO_MODE = True
+            client = self._broker_says(connected, mode)
+            self.assertFalse(scanner.execute_signal(signal("EURUSD")))
+            self.assertEqual(client.calls, [])                 # never an order without a confirmed demo account
+            self.assertTrue(scanner.AUTO_MODE, (connected, mode))
+            self.assertIn("SKIPPED", self.sent[-1])
+        self.assertEqual(scanner.BATCH.summary()["accepted"], 0)
+
+    def test_the_last_check_before_sending_follows_the_same_rule(self):
+        for second_mode, auto_after in (("", True), ("REAL", False)):
+            scanner.AUTO_MODE = True
+            client, answers = self._broker_says(True, None), ["PRACTICE"]
+            client.get_balance_mode = lambda: answers.pop(0) if answers else second_mode
+            self.assertFalse(scanner.execute_signal(signal("EURUSD")))
+            self.assertEqual(client.calls, [])
+            self.assertEqual(scanner.AUTO_MODE, auto_after)
+            self.assertEqual(scanner.BATCH.summary()["accepted"], 0)      # the reservation was given back
+            scanner.LAST_SIGNAL_BY_ASSET.clear()
+
+    def test_an_unreadable_balance_is_not_an_empty_account(self):
+        for answer in (None, "", float("nan"), OSError("no reply")):
+            client = FakeClient(); scanner.IQ = client; scanner.AUTO_MODE = True
+            client.get_balance = mock.Mock(side_effect=answer) if isinstance(answer, Exception) else (lambda: answer)
+            self.assertFalse(scanner.execute_signal(signal("EURUSD")))
+            self.assertEqual(client.calls, [])
+            self.assertTrue(scanner.AUTO_MODE)
+        client = FakeClient(); scanner.IQ = client
+        client.get_balance = lambda: 0.4                       # really not enough for the $1 stake: AUTO stops
+        self.assertFalse(scanner.execute_signal(signal("EURUSD")))
+        self.assertEqual((client.calls, scanner.AUTO_MODE), ([], False))
+
+    def test_a_slow_save_never_leads_to_a_late_entry(self):
+        client = FakeClient(); scanner.IQ = client
+        sig = signal("EURUSD"); clock = [sig["candle_time"] + 5.0]
+        real_reserve = scanner.BATCH.reserve
+        def slow_reserve(*a, **k):
+            clock[0] += 120; return real_reserve(*a, **k)
+        class FakeTime:
+            def __getattr__(self, name): return getattr(time, name)
+            def time(self): return clock[0]
+        with mock.patch.object(scanner, "time", FakeTime()), mock.patch.object(scanner.BATCH, "reserve", slow_reserve):
+            self.assertFalse(scanner.execute_signal(sig))
+        self.assertEqual(client.calls, [])
+        self.assertEqual(scanner.BATCH.summary()["accepted"], 0)
+        self.assertTrue(scanner.AUTO_MODE)
+
     def test_batch_loss_limit_blocks_orders(self):
         scanner.BATCH.reserve("seed", {"strategy": "F", "asset": "X", "direction": "call", "expiry": 1})
         scanner.BATCH.confirm("seed", "o-seed")

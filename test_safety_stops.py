@@ -88,13 +88,34 @@ class SafetyStopTests(unittest.TestCase):
         self.assertFalse(scanner.AUTO_MODE)
         self.assertEqual(batch.current["stop_reason"], "loss_limit")
 
-    def test_unreadable_batch_state_is_a_persistent_safety_stop(self):
+    def test_unsaved_trade_record_blocks_every_order_until_it_is_saved_again(self):
+        """A GitHub outage is a pause: no orders at all, AUTO stays wanted, and trading continues only after a complete save."""
+        sent = []
         self.start_auto()
         batch = self._fresh_batch()
         batch.error = "cannot save"
-        scanner._handle_cap_and_target()
-        self.assertFalse(scanner.AUTO_MODE)
-        self.assertFalse(scanner.AUTO_START_REQUESTED)
+        with mock.patch.object(scanner, "telegram_send", lambda m, *a, **k: sent.append(m) or True), \
+             mock.patch.object(scanner, "_BATCH_PROBLEM_TOLD", False):
+            for _ in range(5):
+                scanner._handle_cap_and_target()
+            self.assertFalse(batch.can_open()[0])
+            self.assertTrue(scanner.AUTO_MODE and scanner.AUTO_START_REQUESTED)
+            self.assertEqual(len(sent), 1)                    # the owner is told once, not every second
+            with mock.patch.object(batch, "_save_locked", lambda: setattr(batch, "error", "still down") or False):
+                self.assertFalse(scanner.recover_batch_state())
+            self.assertFalse(batch.can_open()[0])
+            self.assertTrue(scanner.recover_batch_state())
+            self.assertTrue(batch.can_open()[0])
+            self.assertIn("saved again", sent[-1])
+
+    def test_a_second_copy_of_the_bot_stops_this_one_without_changing_the_saved_choice(self):
+        self.start_auto()
+        batch = self._fresh_batch()
+        batch.error, batch.fenced = "another scanner instance owns the batch state", True
+        with mock.patch.object(scanner, "persist_auto_mode", side_effect=AssertionError("must not be saved")):
+            scanner._handle_cap_and_target()
+        self.assertFalse(scanner.AUTO_MODE or scanner.AUTO_START_REQUESTED)
+        self.assertFalse(batch.recover())
 
     def test_housekeeping_closes_reports_and_starts_the_next_batch_when_auto_is_still_wanted(self):
         sent = []
@@ -117,6 +138,25 @@ class SafetyStopTests(unittest.TestCase):
         self.assertTrue(any("Learning analysis: dispatched" in m for m in sent))
         self.assertEqual(batch.number(), 2)
         self.assertEqual(batch.summary()["accepted"], 0)
+
+    def test_a_late_learning_report_does_not_keep_the_bot_idle(self):
+        self.start_auto()
+        batch = self._fresh_batch()
+        self._fill(batch, 20, -1.0)
+        with mock.patch.object(scanner, "AUTO_TRADING_ALLOWED", True), mock.patch.object(scanner, "ACTIVE_STRATEGY", "M"), \
+             mock.patch.object(scanner, "_dispatch_learning", lambda n: batch.set_learning_for(n, "dispatched", "test")), \
+             mock.patch.object(scanner, "_remote_store", lambda path, **k: types.SimpleNamespace(load=lambda: None)):
+            scanner.batch_housekeeping(); scanner.batch_housekeeping()
+            self.assertEqual((batch.number(), batch.status()), (1, "closed"))
+            stamp = lambda ago: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago))
+            batch.current["ended_at"] = stamp(3000)
+            scanner.batch_housekeeping()
+            self.assertEqual(batch.number(), 1)                # within the hour it waits for the report
+            batch.current["ended_at"] = stamp(3700)
+            scanner.batch_housekeeping()
+            self.assertEqual((batch.number(), batch.status()), (2, "running"))
+            self.assertIsNone(scanner.OVERLAY)                 # the strategy is unchanged
+            self.assertEqual(batch.awaiting_learning(), [1])   # and the report still follows
 
     def test_next_batch_does_not_start_after_a_manual_stop(self):
         self.start_auto()

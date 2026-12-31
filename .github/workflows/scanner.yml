@@ -2,6 +2,11 @@ name: Breakout & Retest IQ Option Scanner
 
 on:
   workflow_dispatch:
+    inputs:
+      failed_starts:
+        description: "Filled in by the keep-running job: how many starts in a row failed before this one"
+        required: false
+        default: "0"
   pull_request:
     branches: [main]
     paths:
@@ -97,7 +102,9 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 355
+    outputs:
+      started_at: ${{ steps.launch.outputs.started_at }}
 
     steps:
       - name: Checkout repository
@@ -197,9 +204,15 @@ jobs:
               cancelled += 1
           print(f"Old scanner cleanup complete; cancellation requests sent: {cancelled}")
           PY
+      - name: Note when the scanner starts
+        id: launch
+        run: echo "started_at=$(date +%s)" >> "$GITHUB_OUTPUT"
+
       - name: Run Breakout & Retest scanner
         id: scanner
         if: github.event_name != 'pull_request'
+        # Normally a new run takes over at about 5h30. If that never worked, this step fails here and keep-running starts the next run.
+        timeout-minutes: 347
         env:
           IQ_EMAIL: ${{ secrets.IQ_EMAIL }}
           IQ_PASSWORD: ${{ secrets.IQ_PASSWORD }}
@@ -221,12 +234,21 @@ jobs:
         run: |
           python google_drive_upload.py
 
-      - name: Start the next scanner run if this one ended by itself (crash or clean exit)
-        # Not when the run was cancelled: that is either a newer run replacing this one or the owner pressing Cancel.
-        if: ${{ always() && github.event_name != 'pull_request' && steps.scanner.conclusion != 'cancelled' && steps.scanner.conclusion != 'skipped' }}
+  keep-running:
+    # Runs on its own machine after the scan job ends for ANY reason: a crash, a clean exit, a failed set-up or a lost machine.
+    # Not when the run was cancelled: that is a newer run replacing this one, or the owner pressing Cancel.
+    needs: scan
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Start the next scanner run
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
-          GITHUB_RUN_ID: ${{ github.run_id }}
-        run: python keepalive.py chain-next
+          FAILED_STARTS: ${{ inputs.failed_starts }}
+          SCANNER_STARTED_AT: ${{ needs.scan.outputs.started_at }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python3 keepalive.py chain-next

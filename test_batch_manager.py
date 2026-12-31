@@ -246,6 +246,47 @@ class PersistenceTests(Base):
         self.assertEqual(len(m.current["trades"]), 0)
         self.assertFalse(m.can_open()[0])         # stays closed until restart: no state, no trading
 
+    def test_trading_continues_only_after_the_complete_record_is_saved_again(self):
+        m = self.make()
+        self.trade(m, 0, 0.87)
+        ok, _ = m.reserve("k1", meta(1)); self.assertTrue(ok)
+        m.confirm("k1", "o1")
+        self.store.fail_save = True
+        m.record_result("o1", -1.0)                       # the result is known here, but GitHub did not store it
+        self.assertFalse(m.can_open()[0])
+        self.assertFalse(m.recover())
+        self.assertFalse(m.can_open()[0])
+        self.store.fail_save = False
+        self.assertTrue(m.recover())
+        self.assertTrue(m.can_open()[0])
+        for view in (m.summary(), self.make("B").summary()):        # nothing was lost, also for the next run
+            self.assertEqual((view["accepted"], view["wins"], view["losses"], view["net"]), (2, 1, 1, -0.13))
+
+    def test_a_batch_that_could_not_be_read_at_start_is_read_again_not_replaced(self):
+        first = self.make()
+        for n in range(3):
+            self.trade(first, n, -1.0)
+        os.remove(self.path)                               # a new machine: only the shared copy exists
+        self.store.fail_load = True
+        m = self.make("B")
+        self.assertFalse(m.can_open()[0])
+        self.assertFalse(m.recover())
+        self.store.fail_load = False
+        self.assertFalse(m.set_learning("reviewed"))                # any write before the record was read is refused ...
+        self.assertFalse(m.fenced)
+        self.assertEqual(self.store.data["current"]["losses"], 3)   # ... so the blank never replaces the real batch
+        self.assertTrue(m.recover())
+        self.assertEqual((m.summary()["accepted"], m.summary()["net"]), (3, -3.0))
+        self.assertTrue(m.can_open()[0])
+
+    def test_an_instance_that_lost_control_never_recovers(self):
+        old = self.make("A"); new = self.make("B")
+        self.trade(new, 0, 0.87)
+        self.assertFalse(old.reserve("x", meta(9))[0])
+        self.assertTrue(old.fenced)
+        self.assertFalse(old.recover())
+        self.assertFalse(old.can_open()[0])
+
     def test_second_instance_fences_the_first(self):
         a = self.make("A")
         self.assertTrue(a.reserve("k1", meta(1))[0])
@@ -291,6 +332,19 @@ class NextBatchTests(Base):
         self.assertEqual(m.current["status"], "closed")
         m.set_learning("reviewed", "no_change")
         self.assertEqual(m.begin_next(), 2)
+
+    def test_a_late_learning_report_can_be_skipped_but_never_the_report_or_the_archive(self):
+        m = self.make()
+        for n in range(20):
+            self.trade(m, n, -1.0)
+        self.assertEqual(m.begin_next(without_review=True), 0)      # not closed yet
+        m.finalize()
+        self.assertEqual(m.begin_next(without_review=True), 0)      # not archived, not reported
+        m.archive_closed(); m.mark_report_sent()
+        self.assertEqual(m.begin_next(), 0)                         # normally it waits for the review
+        self.assertEqual(m.begin_next(without_review=True), 2)
+        self.assertIn(1, m.awaiting_learning())                     # the review is still asked for
+        self.assertEqual((m.summary()["net"], m.summary()["accepted"]), (0.0, 0))
 
     def test_failed_archive_blocks_next_batch(self):
         def boom(number, record):
