@@ -62,6 +62,7 @@ class BatchManager:
         self.profit_target, self.max_trades = float(profit_target), int(max_trades)
         self.lock = threading.RLock()
         self.error = ""          # non-empty = fail closed
+        self.loaded = False      # True once the saved state was really read (until then the state in memory is only a blank)
         self.fenced = False
         self.seq = self._known_seq = 0
         self.error_archive = ""
@@ -100,12 +101,25 @@ class BatchManager:
                 self.seq = self._known_seq = int(best.get("seq", 0))
             if not remote_ok:
                 return            # fail closed; do not write anything we cannot reconcile
+            self.loaded = True
             self.state["instance"] = self.instance        # claim ownership; an older instance is now fenced
             self._expire_locked()
             self._save_locked()
 
+    def recover(self):
+        """Try again after a failed read or save. True only when the COMPLETE state is saved; until then can_open() refuses."""
+        with self.lock:
+            if self.fenced:
+                return False                    # another instance is in charge: this one never trades again
+            if self.error:
+                self.error = ""
+                self._save_locked() if self.loaded else self._load()      # either one sets self.error again if it still fails
+            return not self.error
+
     def _save_locked(self):
         """Write local + shared state. Any failure sets self.error (trading stops)."""
+        if not self.loaded:
+            return False                        # never read = only a blank in memory: it must not overwrite the real record
         self.seq += 1
         self.state["seq"], self.state["instance"] = self.seq, self.instance
         if self.store is not None:
@@ -424,16 +438,17 @@ class BatchManager:
                 out.append(self.current["batch"])
             return out
 
-    def can_begin_next(self):
+    def can_begin_next(self, without_review=False):
         with self.lock:
             c = self.current
             return (not self.error and c["status"] == "closed" and c["report_sent"] and c["archived"]
-                    and c.get("learning", {}).get("status") == "reviewed")
+                    and (without_review or c.get("learning", {}).get("status") == "reviewed"))
 
-    def begin_next(self):
-        """Start the next numbered batch (fresh counters, history kept). Returns its number or 0."""
+    def begin_next(self, without_review=False):
+        """Start the next numbered batch (fresh counters, history kept). Returns its number or 0.
+        without_review: the learning report is late. It is only a report, so it may not keep the bot idle; it stays on the to-do list."""
         with self.lock:
-            if not self.can_begin_next():
+            if not self.can_begin_next(without_review):
                 return 0
             c = self.current
             hist = self.state["history"]
