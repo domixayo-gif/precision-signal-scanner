@@ -1,0 +1,23 @@
+{
+ "cash": 90.0,
+ "start_cash": 100.0,
+ "positions": {
+  "ETHUSDT": {
+   "qty": 0.006179815001280818,
+   "entry": 1616.553246,
+   "cost": 10.0,
+   "t": 1798829342.469125
+  }
+ },
+ "trades": [],
+ "halted": false,
+ "day": "2027-01-01",
+ "day_start_equity": 100.0,
+ "last_bar": {
+  "BTCUSDT": 1798862399999,
+  "ETHUSDT": 1798862399999
+ },
+ "last_run": 1798873570.9537647,
+ "equity": 99.43058308640457,
+ "trades_today": 1
+}
